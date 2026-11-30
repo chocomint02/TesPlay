@@ -37,7 +37,7 @@ export function stremioProviderFixture(){
       return {metas:Array.from({length:100},(_,i)=>({...movie,id:i+offset===0?movie.id:`ttmovie${i+offset}`,name:i+offset===0?movie.name:`Flower ${i+offset}`}))};
     }
     if(url.pathname.includes('/stream/'))return {streams:structuredClone(state.streams)};
-    if(url.pathname.includes('/subtitles/'))return {subtitles:[{id:'en',lang:'eng',url:'https://subs.example/captions.srt?key=private-subtitle-key'},{id:'os',lang:'spa',url:'https://subs.example/en/download/subencoding-stremio-utf8/src-api/file/36919'},{id:'ass',lang:'fre',url:'https://subs.example/captions.ass'}]};
+    if(url.pathname.includes('/subtitles/'))return {subtitles:[{id:'en',lang:'eng',url:'https://subs.example/captions.srt?key=private-subtitle-key'},{id:'os',lang:'spa',url:'https://subs.example/en/download/subencoding-stremio-utf8/src-api/file/36919'},{id:'ass',lang:'fre',url:'https://subs.example/captions.ass'},{id:'en2',lang:'eng',url:'https://subs.example/release-b.srt'},{id:'dup',lang:'eng',url:'https://subs.example/captions.srt?key=private-subtitle-key'}]};
     throw new Error('Unexpected fixture request');
   };
   return {state,request};

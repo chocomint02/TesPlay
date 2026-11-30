@@ -115,7 +115,7 @@ test('sources resolve to authenticated TesPlayer media, reject torrents, renew a
   const options=await f.request('/playback/options'+query(c,id));assert.equal(options.data.sources.length,3);assert.equal(options.data.sources[0].unavailable,true);
   assert.ok(!JSON.stringify(options.data).includes('private-playback-token'));
   assert.equal((await f.request('/playback'+query(c,id,{sourceId:options.data.sources[0].id}))).status,400);
-  const playback=await f.request('/playback'+query(c,id,{sourceId:options.data.sources[1].id}));assert.equal(playback.status,200);assert.equal(playback.data.provider,'stremio');assert.equal(playback.data.type,'video');assert.match(playback.data.url,/^\/api\/media\/m_/);assert.deepEqual(playback.data.subtitles.map(s=>s.language),['eng','spa']);
+  const playback=await f.request('/playback'+query(c,id,{sourceId:options.data.sources[1].id}));assert.equal(playback.status,200);assert.equal(playback.data.provider,'stremio');assert.equal(playback.data.type,'video');assert.match(playback.data.url,/^\/api\/media\/m_/);assert.deepEqual(playback.data.subtitles.map(s=>s.label),['English 1','Spanish','English 2']);assert.equal(new Set(playback.data.subtitles.map(s=>s.id)).size,3);
   assert.ok(!JSON.stringify(playback.data).includes('private-'));assert.ok(!JSON.stringify(playback.data).includes('video.example'));
   const direct=f.resources.find(resource=>resource.url?.includes('private-playback-token'));
   assert.equal(direct.headers['User-Agent'],'Fixture player');assert.equal(direct.headers.Host,undefined);assert.equal(direct.headers['X-Bad'],undefined);
