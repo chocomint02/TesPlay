@@ -109,7 +109,7 @@ export function stremioStreamReason(stream) {
     try { validateRemoteUrl(stream.url); return ''; } catch { return 'This source does not provide a supported HTTP video link.'; }
   }
   if (stream.infoHash) return 'This is a torrent source. Use an addon configured to return a direct streaming link.';
-  if (stream.ytId) return 'Use the YouTube connection for this source.';
+  if (stream.ytId) return 'This is a YouTube source, which TesPlay does not play.';
   if (stream.externalUrl) return 'This source opens another website and cannot play in TesPlay.';
   return 'This source does not provide a supported video link.';
 }

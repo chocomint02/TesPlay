@@ -3,44 +3,30 @@ import { ArrowLeft, Search, SlidersHorizontal } from "lucide-react";
 import { Busy, ConnectorLogo, Empty } from "./components";
 import GlobalSearch from "./GlobalSearch";
 import type { Connection, Library, MediaItem, Starred } from "./types";
-import { isIptv } from "./iptv-library";
 const LibraryBrowser = lazy(() => import("./LibraryBrowser"));
-const YouTube = lazy(() => import("./YouTube"));
 const RemoteEpisodes = lazy(() => import("./RemoteEpisodes"));
 export default function RemoteLibrary({
   connections,
   library,
-  hideYouTubeShorts = false,
   onOpen,
   onFavorite,
   onStar,
   onControls,
-  onClearQueue,
-  onRemoveQueue,
 }: {
   connections: Connection[];
   library: Library;
-  hideYouTubeShorts?: boolean;
   onOpen: (item: MediaItem) => void;
   onFavorite: (item: MediaItem) => void;
   onStar: (value: Starred) => void;
   onControls?: () => void;
-  onClearQueue: () => void;
-  onRemoveQueue: (item: MediaItem) => void;
 }) {
   const [source, setSource] = useState<Connection | null>(
       () => connections[0] || null,
     ),
     [parent, setParent] = useState<MediaItem | undefined>(),
-    [channel, setChannel] = useState<
-      { id: string; title: string } | undefined
-    >(),
     [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
-  const firstIptv = connections.find(isIptv);
-  const sources = connections.filter(
-    (c) => !isIptv(c) || c.id === firstIptv?.id,
-  );
+  const sources = connections;
   useEffect(() => {
     if (!source && connections.length) setSource(connections[0]);
   }, [source, connections]);
@@ -92,20 +78,19 @@ export default function RemoteLibrary({
         {sources.map((c) => (
           <button
             aria-pressed={
-              source?.id === c.id || (isIptv(c) && !!source && isIptv(source))
+              source?.id === c.id
             }
             key={c.id}
             onClick={() => {
               setSource(c);
               setParent(undefined);
-              setChannel(undefined);
               setSearch("");
               setQuery("");
             }}
           >
             <ConnectorLogo type={c.type} />
             <span>
-              {isIptv(c) ? "IPTV" : c.type === "youtube" ? "YouTube" : c.name}
+              {c.name}
             </span>
           </button>
         ))}
@@ -116,30 +101,8 @@ export default function RemoteLibrary({
             query={query}
             connections={connections}
             library={library}
-            hideYouTubeShorts={hideYouTubeShorts}
             onOpen={open}
             onFavorite={onFavorite}
-            onChannel={(c, value) => {
-              setSource(c);
-              setChannel(value);
-              setQuery("");
-              setSearch("");
-            }}
-          />
-        ) : source?.type === "youtube" ? (
-          <YouTube
-            key={`${source.id}:${channel?.id || ""}`}
-            connections={connections}
-            initialConnectionId={source.id}
-            initialChannel={channel}
-            library={library}
-            hideYouTubeShorts={hideYouTubeShorts}
-            onOpen={open}
-            onFavorite={onFavorite}
-            onStar={onStar}
-            onConnect={() => {}}
-            onClearQueue={onClearQueue}
-            onRemoveQueue={onRemoveQueue}
           />
         ) : source &&
           parent &&
@@ -171,17 +134,12 @@ export default function RemoteLibrary({
             initialParent={parent}
             connections={connections}
             library={library}
-            hideYouTubeShorts={hideYouTubeShorts}
             query=""
             onOpen={open}
             onBrowseSeries={(item) => setParent(item)}
             onFavorite={onFavorite}
             onStar={onStar}
             onConnect={() => {}}
-            onYouTube={() =>
-              setSource(connections.find((c) => c.type === "youtube") || null)
-            }
-            onGuide={() => {}}
           />
         ) : (
           <Empty title="Select a source">

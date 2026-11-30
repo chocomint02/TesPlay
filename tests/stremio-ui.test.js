@@ -19,11 +19,10 @@ test('Stremio Home uses selected catalogs, keeps healthy shelves and supplies th
   assert.equal(result.shelves.length,1);assert.equal(result.shelves[0].category,'films');assert.match(result.issues[0],/Series unavailable/);
 });
 
-test('Stremio unified shelves preserve catalog selection for View all and skip live TV',async()=>{
+test('Stremio unified shelves preserve catalog selection for View all',async()=>{
   const paths=[];
   const rows=await unifiedShelves(connection,'movies',async path=>{paths.push(path);if(path.includes('/catalogs'))return{catalogs:[catalogs[0]]};return{items:[{id:'movie',type:'movie'}]};},new AbortController().signal);
   assert.equal(rows[0].category,'films');assert.equal(rows[0].kind,'movie');assert.match(paths[1],/category=films/);
-  assert.deepEqual(await unifiedShelves(connection,'live',()=>{throw Error('No live catalogs should be requested');},new AbortController().signal),[]);
 });
 
 test('Stremio global search separates catalog groups so movies and series can paginate independently',async()=>{

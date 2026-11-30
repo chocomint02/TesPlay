@@ -50,20 +50,3 @@ export function errorMessage(error: unknown) {
     ? error.message
     : "Something went wrong. Please try again.";
 }
-export function youtubeId(input: string) {
-  if (/^[A-Za-z0-9_-]{11}$/.test(input.trim())) return input.trim();
-  try {
-    const u = new URL(input);
-    if (u.hostname === "youtu.be")
-      return u.pathname.slice(1).match(/^[A-Za-z0-9_-]{11}$/)?.[0];
-    if (
-      ["youtube.com", "www.youtube.com", "m.youtube.com", "www.youtube-nocookie.com", "youtube-nocookie.com"].includes(u.hostname)
-    )
-      return (u.searchParams.get("v") || u.pathname.split("/")[2] || "").match(
-        /^[A-Za-z0-9_-]{11}$/,
-      )?.[0];
-  } catch {
-    /* Not a video URL. */
-  }
-  return undefined;
-}

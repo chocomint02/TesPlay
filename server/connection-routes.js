@@ -1,24 +1,8 @@
 import { cleanText, httpError } from "./security.js";
-import { validateLoadedCategories } from './iptv-selection.js';
 
-const supportedConnections = [
-  "xtream",
-  "m3u",
-  "plex",
-  "drive",
-  "local",
-  "youtube",
-  "stremio",
-];
-const editablePublicConfigFields = new Set([
-  "clientId",
-  "folderId",
-  "rootPath",
-  "output",
-  "transcode",
-  "maxBitrate",
-  "authMode",
-]);
+// Stremio is the only provider. Rows of removed provider types stay in old databases but are hidden.
+export const supportedConnections = ["stremio"];
+const editablePublicConfigFields = new Set();
 
 export function validateConnection(value, existing) {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -39,26 +23,8 @@ export function validateConnection(value, existing) {
   )
     throw httpError(400, "Connection settings must be a JSON object.");
   const merged = { ...(existing?.config ?? {}), ...(config ?? {}) };
-  validateLoadedCategories(type, merged.loadedCategories);
-  const { content, ...otherSettings } = merged;
-  if (type === "m3u" && content !== undefined) {
-    if (
-      typeof content !== "string" ||
-      Buffer.byteLength(content, "utf8") > 20 * 1024 * 1024
-    )
-      throw httpError(400, "Choose a playlist no larger than 20 MB.");
-    if (Buffer.byteLength(JSON.stringify(merged), "utf8") > 21 * 1024 * 1024)
-      throw httpError(
-        400,
-        "The encoded playlist settings are larger than 21 MB.",
-      );
-    if (Buffer.byteLength(JSON.stringify(otherSettings), "utf8") > 24_000)
-      throw httpError(
-        400,
-        "Other connection settings must be smaller than 24 KB.",
-      );
-  } else if (Buffer.byteLength(JSON.stringify(merged), "utf8") > (type === 'stremio' ? 512_000 : 24_000))
-    throw httpError(400, `Connection settings must be smaller than ${type === 'stremio' ? '512' : '24'} KB.`);
+  if (Buffer.byteLength(JSON.stringify(merged), "utf8") > 512_000)
+    throw httpError(400, "Connection settings must be smaller than 512 KB.");
   return { type, name, ...(config === undefined ? {} : { config }) };
 }
 
@@ -77,7 +43,6 @@ export function createConnectionContext(store) {
       return store.visibleConnections(req.user.id, true);
     },
     saveConnection(req, value, { allowShared = false } = {}) {
-      if(value.type==='local' && req.user.role!=='owner')throw httpError(403,'Only the server owner can connect folders on the server.');
       const existing = value.id
         ? (allowShared ? store.visibleConnection(req.user.id, value.id) : getManagedConnection(req, value.id))
         : null;
@@ -135,23 +100,6 @@ export function registerConnectionRoutes(app, { store, ctx, requireOwner }) {
             ),
           )
         : config;
-    if (
-      ["drive", "youtube"].includes(existing.type) &&
-      safeUpdate &&
-      typeof safeUpdate === "object" &&
-      ["clientId", "clientSecret"].some(
-        (field) =>
-          Object.hasOwn(safeUpdate, field) &&
-          safeUpdate[field] !== existing.config[field],
-      )
-    ) {
-      // Google tokens belong to the issuing OAuth client. A user editing that
-      // client must authorize it again; ordinary internal token refreshes are
-      // unaffected because they do not go through this settings route.
-      safeUpdate.accessToken = null;
-      safeUpdate.refreshToken = null;
-      safeUpdate.expiresAt = 0;
-    }
     res.json({
       connection: ctx.saveConnection(req, {
         ...req.body,

@@ -12,7 +12,6 @@ import type { PlayerEngine, PlayerSnapshot, PlayerCommand, PlayerSubtitleCue } f
 import type { MediaItem, Playback, PlayerPreferences } from './types';
 import { defaultPlayerPreferences, preferredSubtitleTrack } from './player-preferences';
 import { createTesPlayAdapter, TesPlaySourceError } from './tesplayer-adapter';
-import {startPlexPlaybackHeartbeat} from './plex-playback-heartbeat';
 import { clampSubtitleDelay, formatSubtitleDelay, stepSubtitleDelay, subtitleLookupPosition } from './subtitle-delay';
 
 const time = (seconds: number) => {
@@ -20,8 +19,8 @@ const time = (seconds: number) => {
   return whole >= 3600 ? `${Math.floor(whole / 3600)}:${String(Math.floor(whole / 60) % 60).padStart(2, '0')}:${String(whole % 60).padStart(2, '0')}` : `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
 };
 const INITIAL_MESSAGE = 'Press play to begin';
-export default function TesPlayer({ playback, item, resume, plexCompatibility, canTranscode, onCompatibilityChange, onRetry, getAudioContext, autoStart, onProgress, onEnded, onPlaying, onError, onRemoteState, previous, next, onNavigate, remoteOnly = false }: {
-  playback: Playback; item: MediaItem; resume: number; plexCompatibility: boolean; canTranscode: boolean; onCompatibilityChange:(value:boolean)=>void; onRetry:()=>void;
+export default function TesPlayer({ playback, item, resume, onRetry, getAudioContext, autoStart, onProgress, onEnded, onPlaying, onError, onRemoteState, previous, next, onNavigate, remoteOnly = false }: {
+  playback: Playback; item: MediaItem; resume: number; onRetry:()=>void;
   getAudioContext: () => AudioContext | undefined; autoStart: boolean;
   onRemoteState?: (state:RemotePlayback)=>void;
   remoteOnly?: boolean;
@@ -91,19 +90,14 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
   const progress = useRef(onProgress), ended = useRef(onEnded), reportError = useRef(onError);
   progress.current = onProgress; ended.current = onEnded; reportError.current = onError;
   const setupQueue = useRef<Promise<void>>(Promise.resolve());
-  const options = useRef({ resume, item, plexCompatibility });
-  options.current = { resume, item, plexCompatibility };
+  const options = useRef({ resume, item });
+  options.current = { resume, item };
   const error = (reason: unknown) => {
     const typed = reason as { code?: string };
     const unavailable = reason instanceof Error && reason.message === 'Canvas playback is unavailable.';
     if (typed?.code === 'STALE_OPERATION' || (reason instanceof DOMException && reason.name === 'AbortError')) return;
     // Engine errors are already sanitized. Avoid showing raw fetch URLs or credentials.
-    const text = reason instanceof TesPlaySourceError ? reason.message : unavailable ? 'This browser does not support TesPlayer canvas playback. Use an updated browser with WebCodecs enabled.' : typed?.code ? `Playback could not continue (${typed.code}). ${playback.provider === 'plex' ? 'Try again or choose Plex compatibility for this title.' : 'Reopen this title or try another stream.'}` : 'This source could not play. Check its connection and browser codec support, then try again.';
-    if(playback.provider==='plex' && ['DEMUX_FAILED','NETWORK_TIMEOUT','RECOVERY_EXHAUSTED','DECODE_FAILED'].includes(typed?.code||'') && retries.current<2){
-      if(retryPending.current)return;retryPending.current=true;retries.current++;
-      progress.current(lastPosition.current,lastDuration.current);setBusy(true);setMessage('Reconnecting to your stream');
-      retryTimer.current=setTimeout(()=>freshRetry.current(),750);return;
-    }
+    const text = reason instanceof TesPlaySourceError ? reason.message : unavailable ? 'This browser does not support TesPlayer canvas playback. Use an updated browser with WebCodecs enabled.' : typed?.code ? `Playback could not continue (${typed.code}). Reopen this title or try another stream.` : 'This source could not play. Check its connection and browser codec support, then try again.';
     setMessage(text); setFailed(true); setBusy(false); reportError.current(text);
   };
   useEffect(() => {
@@ -131,7 +125,7 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
         subtitlePreferences.current=preferences;
         if (controller.signal.aborted) return;
         if (!capabilities.canvas2d || (playback.type !== 'audio' && !capabilities.webCodecs.videoDecoder)) throw new Error('Canvas playback is unavailable.');
-        const adapter = await createTesPlayAdapter(playback, options.current.item, controller.signal, options.current.plexCompatibility);
+        const adapter = await createTesPlayAdapter(playback, options.current.item, controller.signal);
         if (controller.signal.aborted || !canvas.current) return;
         const audioContext = getAudioContext();
         active = createTesPlayerEngine({ canvas: canvas.current, capabilities, services: adapter.services, audioContext, dependencies: { fetch: tesPlayFetch },
@@ -156,7 +150,6 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
           if (event.type === 'audio-unlock-required') { setMessage('Press play to enable sound'); setBusy(false); }
         });
         await active.load({ session: adapter.session, resumePositionSeconds: options.current.resume || null, autoplay: autoStart, startAtLiveEdge: adapter.session.isLive, preferredQualityId: adapter.session.selectedQualityId ?? null, preferredAudioTrackId: adapter.session.selectedAudioTrackId ?? null, preferredSubtitleTrackId: playback.settings?.subtitleTrackId && playback.settings.subtitleTrackId !== 'default' ? playback.settings.subtitleTrackId==='off'?null:adapter.session.subtitles.find(t=>t.id===playback.settings?.subtitleTrackId)?.id||null : preferredSubtitleTrack(adapter.session.subtitles,preferences)?.id || null, signedAvOffsetMs: 0 }, controller.signal);
-        startPlexPlaybackHeartbeat(playback, controller.signal, () => !!active && ['ready','playing','paused','seeking','stalled'].includes(active.getSnapshot().phase));
         if (!controller.signal.aborted) { setBusy(false); if(active.getSnapshot().phase!=='playing')setMessage(INITIAL_MESSAGE); }
       } catch (reason) { if (!controller.signal.aborted) error(reason); }
     });
@@ -295,7 +288,6 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
           <input className="tesplayer-volume" aria-label="Volume" type="range" min="0" max="1" step="0.05" value={snapshot?.volume ?? 1} disabled={!snapshot} onChange={(e) => void dispatch({ type: 'set-volume', volume: Number(e.target.value) })} />
         </div>
         <div className="tesplayer-secondary-controls">
-          {canTranscode&&<button className={`player-mode-toggle ${!plexCompatibility?'enabled':''}`} role="switch" aria-checked={!plexCompatibility} aria-label="Auto playback" title={plexCompatibility?'Compatibility mode':'Automatic playback'} onClick={()=>onCompatibilityChange(!plexCompatibility)}><span className="toggle-track"><i/></span><span>{plexCompatibility?'Compatibility':'Auto'}</span></button>}
           <button className={`icon-button ${localCaptions||snapshot?.selectedSubtitleTrackId?'active':''}`} aria-label="Choose subtitles" aria-expanded={subtitleMenu} disabled={!snapshot} onClick={subtitleToggle}><Captions size={22}/></button>
           <button className={`icon-button ${audioMenu?'active':''}`} aria-label="Choose audio track" aria-expanded={audioMenu} disabled={!snapshot} onClick={()=>{setAudioMenu(open=>!open);setSubtitleMenu(false);setSettings(false);}}><Languages size={22}/></button>
           <button className="icon-button" aria-label="Player settings" aria-expanded={settings} onClick={()=>{setSettings(value=>!value);setSubtitleMenu(false);setAudioMenu(false);}}><SutroIcon name="settings"/></button>

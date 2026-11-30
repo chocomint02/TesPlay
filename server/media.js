@@ -467,18 +467,7 @@ export function createMediaService(ctx) {
     .send('<svg xmlns="http://www.w3.org/2000/svg" width="480" height="720" viewBox="0 0 480 720"><rect width="480" height="720" fill="#17202b"/><g transform="translate(192 312)" fill="none" stroke="#64758a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="12" width="88" height="72" rx="10"/><path d="M36 12v72m24-72v72M4 36h32m24 0h32M4 60h32m24 0h32"/></g></svg>');
   function identity(connection, profileId) {
     if (connection?.type === 'stremio') return createHash('sha256').update(JSON.stringify([connection.config.authKey || '', (connection.config.addons || []).map(a => [a.key, a.url, a.enabled])])).digest('hex');
-    if (connection?.type !== "plex") return null;
-    return createHash("sha256")
-      .update(
-        JSON.stringify([
-          connection.config.url,
-          connection.config.profileTokens?.[profileId]?.token ||
-            connection.config.token ||
-            "",
-          connection.config.ownerProfileId || "",
-        ]),
-      )
-      .digest("hex");
+    return null;
   }
   function register(req, connection, resource) {
     const now = Date.now();
@@ -537,34 +526,10 @@ export function createMediaService(ctx) {
     if(connection && item.access && ctx.assertAccess) ctx.assertAccess(req,connection,item.access);
     if (item.identity !== identity(connection, ctx.getProfileId(req)))
       throw providerError(
-        connection?.type === 'stremio' ? 'Your Stremio connection changed. Open the title again.' : "The selected Plex profile changed. Open the title again.",
+        'Your Stremio connection changed. Open the title again.',
         404,
       );
     return {item, connection};
-  }
-  async function heartbeatHandler(req, res, next) {
-    const controller = new AbortController();
-    res.once('close', () => {if (!res.writableFinished) controller.abort();});
-    try {
-      const {item, connection} = authorizedResource(req);
-      if (connection?.type !== 'plex' || item.kind !== 'hls' || !/^[a-f0-9]{24}$/.test(item.plexSessionId || ''))
-        throw providerError('This media does not have a Plex transcode session.', 400);
-      const url = new URL('/video/:/transcode/universal/ping', connection.config.url);
-      url.searchParams.set('session', item.plexSessionId);
-      item.controllers ??= new Set();
-      item.controllers.add(controller);
-      res.once('close', () => item.controllers.delete(controller));
-      const response = await requestRemote(url.toString(), {
-        headers: item.headers, allowedPrivateHosts: item.allowedPrivateHosts,
-        timeout: 10000, signal: controller.signal,
-      });
-      response.resume();
-      if (response.statusCode < 200 || response.statusCode >= 300)
-        throw providerError('Plex could not keep this stream active.', 502);
-      item.expires = Date.now() + 12 * 3600000;
-      res.setHeader('Cache-Control', 'private, no-store');
-      res.json({ok: true});
-    } catch (error) {next(error);}
   }
   async function audioConversionHandler(req, res, next) {
     const controller = new AbortController();
@@ -743,46 +708,6 @@ export function createMediaService(ctx) {
         signal: controller.signal,
         onSocket: retainSocket,
       });
-      // Xtream can briefly reject a segment while registering a fresh HLS
-      // viewer. Retry only authenticated playlist children, within a bounded
-      // startup budget; never retry a denied catalog or unrelated media URL.
-      for (let attempt = 0; item.hlsChild && connection?.type === 'xtream' &&
-           [403, 408, 429, 502, 503, 504].includes(upstream.statusCode) && attempt < 2; attempt++) {
-        upstream.resume();
-        const parent = resources.get(item.parentToken);
-        if (attempt === 0 && upstream.statusCode === 403 && parent?.entryUrl) {
-          const renewed = await requestRemote(parent.entryUrl, {
-            headers: parent.entryHeaders, allowedPrivateHosts: parent.allowedPrivateHosts,
-            timeout: 45000, signal: controller.signal, onSocket: retainSocket,
-          });
-          if (renewed.statusCode >= 200 && renewed.statusCode < 300) {
-            const text = await readBody(renewed, 2 * 1024 * 1024);
-            if (text.trimStart().startsWith('#EXTM3U')) {
-              let replacement;
-              rewriteHls(text, renewed.finalUrl, (url, metadata) => {
-                if (metadata && metadata.sequence === item.hlsSequence)
-                  replacement = validateRemoteUrl(url);
-                return url;
-              });
-              // Providers can encrypt filenames with the viewer's token. Use
-              // HLS sequence identity to retain the exact timeline on renewal.
-              if (replacement) {
-                const refreshedHeaders = redirectedHeaders(parent.entryHeaders, parent.entryUrl, renewed.finalUrl);
-                item.url = replacement.toString();
-                item.headers = replacement.origin === new URL(renewed.finalUrl).origin ? refreshedHeaders : {};
-                parent.url = renewed.finalUrl;
-                parent.headers = refreshedHeaders;
-                parent.manifest = undefined;
-              }
-            }
-          } else renewed.resume();
-        }
-        await delay(250 * 2 ** attempt, undefined, { signal: controller.signal });
-        upstream = await requestRemote(item.url, {
-          headers: { ...item.headers, ...(req.headers.range ? { Range: req.headers.range } : {}) }, allowedPrivateHosts: item.allowedPrivateHosts,
-          timeout: 45000, signal: controller.signal, onSocket: retainSocket,
-        });
-      }
       const contentType = String(
         upstream.headers["content-type"] || "application/octet-stream",
       );
@@ -822,17 +747,7 @@ export function createMediaService(ctx) {
             "The provider did not return an HLS playlist.",
             502,
           );
-        // Xtream start URLs can create a new HLS session on every GET. Follow
-        // the validated redirect once, then refresh that same rolling playlist.
-        // Preserve the redirect's credential boundary on subsequent requests.
         const manifestHeaders = redirectedHeaders(sourceHeaders, manifestOrigin, upstream.finalUrl);
-        if (connection?.type === 'xtream' && upstream.finalUrl !== item.url &&
-            (!item.getHeaders || new URL(upstream.finalUrl).origin === new URL(item.url).origin)) {
-          item.entryUrl ??= item.url;
-          item.entryHeaders ??= currentHeaders;
-          item.headers = manifestHeaders;
-          item.url = upstream.finalUrl;
-        }
         // A playlist may be fetched several times while probing and seeking.
         // Keep its child URLs stable so byte ranges and engine resource ownership
         // refer to the same media, without accumulating a new set on every read.
@@ -936,5 +851,5 @@ export function createMediaService(ctx) {
       res.json({ released: true });
     } catch (error) { next(error); }
   }
-  return { register, handler, heartbeatHandler, releaseHandler, audioConversionHandler };
+  return { register, handler, releaseHandler, audioConversionHandler };
 }

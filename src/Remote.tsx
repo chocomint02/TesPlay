@@ -1,10 +1,8 @@
-import { filterLibraryForYouTubeVisibility } from "./youtube-visibility";
 import {
   lazy,
   Suspense,
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -158,7 +156,6 @@ export default function Remote({
   setRoom,
   connections,
   library: rawLibrary,
-  hideYouTubeShorts = false,
   onOpen,
   onFavorite,
   onStar,
@@ -179,7 +176,6 @@ export default function Remote({
   setRoom: (value: string) => void;
   connections: Connection[];
   library: Library;
-  hideYouTubeShorts?: boolean;
   onOpen: (item: MediaItem) => void;
   onFavorite: (item: MediaItem) => void;
   onStar: (value: Starred) => void;
@@ -188,15 +184,7 @@ export default function Remote({
   onClearQueue: () => Promise<unknown>;
   onReloadLibrary: () => Promise<unknown>;
 }) {
-  const library = useMemo(
-    () =>
-      filterLibraryForYouTubeVisibility(
-        rawLibrary,
-        hideYouTubeShorts,
-        connections,
-      ),
-    [rawLibrary, hideYouTubeShorts, connections],
-  );
+  const library = rawLibrary;
   const connected = useCallback(
     (value: Auth, roomId: string) => {
       onAuth(value);
@@ -473,14 +461,9 @@ export default function Remote({
                 <RemoteLibrary
                   connections={connections}
                   library={rawLibrary}
-                  hideYouTubeShorts={hideYouTubeShorts}
                   onOpen={open}
                   onFavorite={onFavorite}
                   onStar={onStar}
-                  onClearQueue={() => void queueAction(onClearQueue, true)}
-                  onRemoveQueue={(item) =>
-                    void queueAction(() => onRemoveQueue(item), true)
-                  }
                 />
               </Suspense>
             </div>

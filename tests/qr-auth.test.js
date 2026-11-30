@@ -328,82 +328,27 @@ test("account autoplay preference defaults on, validates input and survives rest
   reopened.close();
 });
 
-test("connection editing never returns credentials and blank secret inputs preserve encrypted values", async (t) => {
+test("connection editing never returns credentials and renaming preserves encrypted values", async (t) => {
   const f = await fixture(t);
   const owner = f.client();
   const stranger = f.client();
   const auth = await owner.request("/api/auth/setup", ownerDetails);
-  const config = {
-    apiKey: "private-key",
-    clientId: "public-client-id",
-    clientSecret: "private-client-secret",
-    refreshToken: "private-refresh-token",
-    accessToken: "private-access-token",
-    url: "https://example.com/?password=private-password",
-    username: "private-username",
-    password: "private-password",
-    authMode: "oauth",
-  };
-  const created = await owner.request("/api/connections", {
-    type: "youtube",
-    name: "My YouTube",
-    config,
-  });
-  const id = created.data.connection.id;
+  const config = { authKey: "private-auth-key", addons: [] };
+  const id = f.store.saveConnection(auth.data.user.id, { type: "stremio", name: "My addons", config }).id;
   const path = `/api/connections/${id}/config`;
-  assert.equal(
-    (await stranger.request(path, null, { method: "GET" })).status,
-    401,
-  );
+  assert.equal((await stranger.request(path, null, { method: "GET" })).status, 401);
   const details = await owner.request(path, null, { method: "GET" });
-  assert.deepEqual(details.data.config, {
-    clientId: "public-client-id",
-    authMode: "oauth",
-  });
+  assert.deepEqual(details.data.config, {});
   assert.equal(JSON.stringify(details.data).includes("private-"), false);
-  assert.equal(details.data.connection.authMode, "oauth");
-  assert.equal(details.data.connection.oauthAuthorized, true);
-  for (const field of Object.keys(config))
-    assert.ok(details.data.configuredFields.includes(field));
+  assert.ok(details.data.configuredFields.includes("authKey"));
+  assert.equal((await owner.request(`/api/connections/${id}`, { config: { authKey: "" } }, { method: "PUT" })).status, 400);
+  const renamed = await owner.request(`/api/connections/${id}`, { name: "Renamed" }, { method: "PUT" });
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.data.connection.name, "Renamed");
+  assert.deepEqual(f.store.getConnection(auth.data.user.id, id).config, config);
   assert.equal(
-    (
-      await owner.request(
-        `/api/connections/${id}`,
-        {
-          config: {
-            apiKey: "",
-            username: " ",
-            password: "",
-            url: "",
-            refreshToken: "",
-            clientSecret: "",
-            authMode: "apiKey",
-          },
-        },
-        { method: "PUT" },
-      )
-    ).status,
-    200,
-  );
-  const stored = f.store.getConnection(auth.data.user.id, id).config;
-  assert.deepEqual(stored, { ...config, authMode: "apiKey" });
-  assert.equal(
-    f.store.db
-      .prepare("SELECT encrypted_config FROM connections WHERE id=?")
-      .get(id)
-      .encrypted_config.includes("private-"),
+    f.store.db.prepare("SELECT encrypted_config FROM connections WHERE id=?").get(id).encrypted_config.includes("private-"),
     false,
-  );
-  const updated = await owner.request(
-    `/api/connections/${id}`,
-    { config: { apiKey: "new-private-key" } },
-    { method: "PUT" },
-  );
-  assert.equal(updated.status, 200);
-  assert.equal(updated.data.connection.authMode, "apiKey");
-  assert.equal(
-    f.store.getConnection(auth.data.user.id, id).config.apiKey,
-    "new-private-key",
   );
 });
 
@@ -424,69 +369,3 @@ test("saved episode metadata remains available for continuing a series", () => {
     });
 });
 
-test("editing a Google OAuth client clears its tokens while blank secrets and internal refreshes preserve authorization", async (t) => {
-  const f = await fixture(t);
-  const client = f.client();
-  const auth = await client.request("/api/auth/setup", ownerDetails);
-  for (const type of ["drive", "youtube"]) {
-    const created = await client.request("/api/connections", {
-      type,
-      name: type,
-      config: {
-        clientId: "first-client",
-        clientSecret: "first-secret",
-        authMode: "oauth",
-        accessToken: "first-access-token",
-        refreshToken: "first-refresh-token",
-        expiresAt: Date.now() + 3_600_000,
-      },
-    });
-    const id = created.data.connection.id;
-    let changed = await client.request(
-      `/api/connections/${id}`,
-      {
-        config: { clientId: "second-client" },
-      },
-      { method: "PUT" },
-    );
-    assert.equal(changed.status, 200);
-    let config = f.store.getConnection(auth.data.user.id, id).config;
-    assert.equal(config.clientId, "second-client");
-    assert.equal(config.accessToken, null);
-    assert.equal(config.refreshToken, null);
-    assert.equal(config.expiresAt, 0);
-    f.store.saveConnection(auth.data.user.id, {
-      id,
-      config: {
-        accessToken: "refreshed-access-token",
-        refreshToken: "refreshed-refresh-token",
-        expiresAt: Date.now() + 3_600_000,
-      },
-    });
-    changed = await client.request(
-      `/api/connections/${id}`,
-      {
-        config: { clientId: "second-client", clientSecret: "" },
-      },
-      { method: "PUT" },
-    );
-    assert.equal(changed.status, 200);
-    config = f.store.getConnection(auth.data.user.id, id).config;
-    assert.equal(config.clientSecret, "first-secret");
-    assert.equal(config.refreshToken, "refreshed-refresh-token");
-    assert.equal(config.accessToken, "refreshed-access-token");
-    changed = await client.request(
-      `/api/connections/${id}`,
-      {
-        config: { clientSecret: "second-secret" },
-      },
-      { method: "PUT" },
-    );
-    assert.equal(changed.status, 200);
-    config = f.store.getConnection(auth.data.user.id, id).config;
-    assert.equal(config.clientSecret, "second-secret");
-    assert.equal(config.accessToken, null);
-    assert.equal(config.refreshToken, null);
-    assert.equal(config.expiresAt, 0);
-  }
-});

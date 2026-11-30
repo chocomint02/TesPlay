@@ -13,15 +13,5 @@ export async function searchConnection(c:Connection,query:string,request:Request
      catch (error) { signal.throwIfAborted(); return {id:`${c.id}:${catalog.id}`,title:catalog.name,connection:c,items:[],path:source,page:1,error:error instanceof Error?error.message:'This catalog could not be searched.'}; }
    }));
  }
- if(c.type==='plex') {
-   const root=await request<{sections:{id:string;title:string;folderId:string;kind?:string}[]}>(`/plex/${c.id}/sections`,signal);
-   const sections=root.sections.flatMap(section=>section.kind==='series'?[{...section,searchKind:'all'},{...section,id:section.id+':episodes',title:section.title+' · Episodes',searchKind:'episode'}]:[{...section,searchKind:'all'}]);
-   return Promise.all(sections.map(async section=>{
-     const params=new URLSearchParams({connectionId:c.id,kind:section.searchKind,q:query,limit:'60',parentId:section.folderId});const source='/catalog?'+params;
-     try{return {id:c.id+':'+section.id,title:`${c.name} · ${section.title}`,connection:c,...await request<Result>(source,signal),path:source,page:1};}
-     catch(e){signal.throwIfAborted();return {id:c.id+':'+section.id,title:`${c.name} · ${section.title}`,connection:c,items:[],path:source,page:1,error:e instanceof Error?e.message:'This library could not be searched.'};}
-   }));
- }
- const source=c.type==='youtube'?`/youtube/${c.id}/search?q=${encodeURIComponent(query)}`:path;
- return [{id:c.id,title:c.type==='youtube'?'YouTube':c.name,connection:c,...await request<Result>(source,signal),path:source,page:1}];
+ return [{id:c.id,title:c.name,connection:c,...await request<Result>(path,signal),path,page:1}];
 }
