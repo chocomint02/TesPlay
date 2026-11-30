@@ -286,6 +286,23 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
         db.exec("COMMIT");
       } catch(e) {db.exec("ROLLBACK");throw e;}
     },
+    passwordHash(id) {
+      return db.prepare("SELECT password_hash FROM users WHERE id=?").get(id)?.password_hash ?? null;
+    },
+    // Replaces an account's password and ends every other sign-in for it,
+    // including QR remotes, so only the browser that made the change stays
+    // signed in. Returns the ended session ids so live streams can be closed.
+    changePassword(id, passwordHash, keepSessionId) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        if (!db.prepare("UPDATE users SET password_hash=? WHERE id=?").run(passwordHash, id).changes)
+          throw httpError(404, "That account was not found.");
+        const ended = db.prepare("SELECT id FROM sessions WHERE user_id=? AND id<>?").all(id, keepSessionId).map((row) => row.id);
+        db.prepare("DELETE FROM sessions WHERE user_id=? AND id<>?").run(id, keepSessionId);
+        db.exec("COMMIT");
+        return ended;
+      } catch (e) { db.exec("ROLLBACK"); throw e; }
+    },
     deleteMember(id) { if(!db.prepare("SELECT id FROM users WHERE id=? AND role='member'").get(id)) throw httpError(404,"That member account was not found."); db.prepare("DELETE FROM users WHERE id=?").run(id); },
     toggleStar(profileId,value) {
       const params=[profileId,value.connectionId,value.kind,value.id];

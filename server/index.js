@@ -207,7 +207,7 @@ export async function createApp(options = {}) {
   ctx.requireConnectionManager = requireConnectionManager;
   registerConnectionRoutes(app, { store, ctx, requireOwner:requireConnectionManager });
   registerLibraryRoutes(app, { store, ctx, getProfileId, visibleLibrary, ownedItem });
-  registerAccountRoutes(app, { store, requireOwner, qrAuth });
+  registerAccountRoutes(app, { store, requireOwner, qrAuth, remote });
   // Provider authorization/settings belong to each connection's owner. Token refreshes inside
   // authenticated browsing still update the original encrypted connector.
   app.use('/api/plex',(req,res,next)=>{
