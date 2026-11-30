@@ -9,6 +9,9 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { once } from "node:events";
 import { Readable } from "node:stream";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { convertedAudioLayout, createAudioConverter, probeAudioSource } from "./audio-conversion.js";
 
 // Pool by origin AND the validated DNS address. A later DNS answer cannot
 // reuse a socket to an address that the current request did not authorize.
@@ -402,6 +405,56 @@ export function createMediaService(ctx) {
   const resources = new Map();
   const socketOwners = new WeakMap();
   const watchedSockets = new WeakSet();
+  const ffmpeg = ctx.ffmpegPath || process.env.FFMPEG_PATH || "ffmpeg";
+  const ffprobe = ctx.ffprobePath || process.env.FFPROBE_PATH || "ffprobe";
+  const conversions = new Set();
+  let encoderCheck;
+  // FFmpeg reads remote sources through this loopback-only bridge, so it gets the
+  // same address checks, provider headers and early-close resume as the player,
+  // and never sees provider credentials or follows redirects on its own.
+  const bridged = new Map();
+  let bridge;
+  async function bridgeUrl(source, headers) {
+    if (!bridge) {
+      bridge = new Promise((resolve, reject) => {
+        const server = http.createServer((req, res) => void bridgeHandler(req, res));
+        server.unref();
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => resolve(server));
+      }).catch((error) => { bridge = undefined; throw error; });
+    }
+    const server = await bridge;
+    const now = Date.now();
+    for (const [key, entry] of bridged) if (entry.expires < now) bridged.delete(key);
+    const id = randomBytes(24).toString("base64url");
+    bridged.set(id, { url: source.url, headers, allowedPrivateHosts: source.allowedPrivateHosts, expires: now + 12 * 3600000 });
+    return { id, url: `http://127.0.0.1:${server.address().port}/${id}` };
+  }
+  async function bridgeHandler(req, res) {
+    const controller = new AbortController();
+    res.once("close", () => { if (!res.writableFinished) controller.abort(); });
+    const entry = bridged.get(req.url.slice(1));
+    if (!entry || !["GET", "HEAD"].includes(req.method)) return res.writeHead(404).end();
+    try {
+      const reopen = (range) => requestRemote(entry.url, {
+        headers: { ...entry.headers, ...(range ? { Range: range } : {}) }, method: req.method,
+        allowedPrivateHosts: entry.allowedPrivateHosts, timeout: 45000, signal: controller.signal,
+      });
+      const upstream = await reopen(req.headers.range);
+      if (upstream.statusCode >= 400) { upstream.resume(); return res.writeHead(upstream.statusCode === 416 ? 416 : 502).end(); }
+      const headers = {};
+      for (const name of ["content-type", "content-length", "content-range", "accept-ranges"])
+        if (upstream.headers[name]) headers[name] = upstream.headers[name];
+      res.writeHead(upstream.statusCode, headers);
+      if (req.method === "HEAD") { upstream.destroy(); return res.end(); }
+      const span = resumableSpan(upstream);
+      if (span) return await relayResumable(upstream, res, span, reopen, controller.signal);
+      upstream.once("error", () => res.destroy());
+      upstream.pipe(res);
+    } catch {
+      if (!res.headersSent) res.writeHead(502).end(); else res.destroy();
+    }
+  }
   const unavailableArtwork = (res) => res.status(200)
     .set("Cache-Control", "private, max-age=300")
     .set("X-TesPlay-Artwork", "unavailable")
@@ -508,6 +561,78 @@ export function createMediaService(ctx) {
       res.json({ok: true});
     } catch (error) {next(error);}
   }
+  async function audioConversionHandler(req, res, next) {
+    const controller = new AbortController();
+    res.once("close", () => { if (!res.writableFinished) controller.abort(); });
+    try {
+      const { item: source, connection } = authorizedResource(req);
+      if (!["video", "direct-file", undefined].includes(source.kind) || source.hlsChild || source.hlsText || /\.m3u8(?:[?#]|$)/i.test(source.url || ""))
+        throw providerError("Only video files can have their audio converted.", 400);
+      const requested = req.body?.track;
+      if (requested !== undefined && requested !== null && (!Number.isInteger(requested) || requested < 0 || requested > 31))
+        throw providerError("Choose a valid audio track.", 400);
+      let running = 0;
+      for (const record of conversions) if (record.converter?.processes) running++;
+      if (running >= 3) throw providerError("Audio conversion is busy with other streams. Try again shortly.", 429);
+      encoderCheck ??= promisify(execFile)(ffmpeg, ["-hide_banner", "-encoders"], { timeout: 15_000, maxBuffer: 4 * 1024 * 1024 })
+        .then(({ stdout }) => { if (!/\blibmp3lame\b/.test(stdout)) throw providerError("Audio conversion needs FFmpeg with MP3 (libmp3lame) support on the TesPlay host.", 501); })
+        .catch((error) => { encoderCheck = undefined; throw error.status ? error : providerError("Audio conversion needs FFmpeg installed on the TesPlay host.", 501); });
+      await encoderCheck;
+      // Local files are read directly; remote ones through the loopback bridge.
+      let input, network, bridgeId;
+      if (source.root) {
+        input = await containedPath(source.root, source.relative);
+        network = false;
+      } else {
+        const headers = source.getHeaders ? await source.getHeaders(req, connection) : source.headers;
+        ({ id: bridgeId, url: input } = await bridgeUrl(source, headers));
+        network = true;
+      }
+      source.audioProbe ??= probeAudioSource({ ffprobe, input, network, signal: AbortSignal.timeout(30_000) })
+        .catch((error) => { source.audioProbe = undefined; throw error.status ? error : providerError("The source's audio tracks could not be read for conversion.", 502); });
+      const probe = await source.audioProbe;
+      controller.signal.throwIfAborted();
+      const chosen = probe.audio.find((track) => track.ordinal === requested) || probe.audio.find((track) => track.default) || probe.audio[0];
+      const layout = convertedAudioLayout(probe.duration);
+      const audioUrl = register(req, connection, {
+        kind: "converted-audio", access: source.access,
+        remoteRoomId: source.remoteRoomId, remoteHostSessionId: source.remoteHostSessionId, remoteMediaId: source.remoteMediaId,
+        conversion: { input, network, ordinal: chosen.ordinal, frames: layout.frames, header: layout.header }, bridgeId,
+      });
+      conversions.add(resources.get(audioUrl.slice("/api/media/".length)));
+      const name = (track) => {
+        const language = track.language ? new Intl.DisplayNames(["en"], { type: "language" }).of(track.language) : null;
+        return (track.title || language || `Audio ${track.ordinal + 1}`).slice(0, 80);
+      };
+      // Track IDs match the player's own IDs for the file (file-audio-N, N from 1), so a
+      // track chosen before conversion stays chosen.
+      res.setHeader("Cache-Control", "private, no-store");
+      res.json({
+        audioUrl,
+        selectedAudioTrackId: `file-audio-${chosen.ordinal + 1}`,
+        audioTracks: probe.audio.map((track) => ({ id: `file-audio-${track.ordinal + 1}`, label: name(track), language: track.language, codec: "mp3" })),
+      });
+    } catch (error) { next(error); }
+  }
+  async function serveConvertedAudio(item, req, res, signal) {
+    item.converter ??= createAudioConverter({ ffmpeg, ...item.conversion });
+    const size = item.converter.size;
+    const range = parseRange(req.headers.range, size);
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Content-Type", "audio/mp4");
+    if (range === false) return res.status(416).set("Content-Range", `bytes */${size}`).end();
+    if (range) res.status(206).set("Content-Range", `bytes ${range.start}-${range.end}/${size}`);
+    res.setHeader("Content-Length", range ? range.end - range.start + 1 : size);
+    if (req.method === "HEAD") return res.end();
+    try {
+      await item.converter.stream(range ? range.start : 0, range ? range.end : size - 1, async (chunk) => {
+        if (!res.write(chunk)) await once(res, "drain", { signal });
+      }, signal);
+      res.end();
+    } catch {
+      if (!signal.aborted) res.destroy();
+    }
+  }
   async function handler(req, res, next) {
     const controller = new AbortController();
     let item;
@@ -526,6 +651,7 @@ export function createMediaService(ctx) {
       item.expires = Date.now() + 12 * 3600000;
       res.setHeader("Cache-Control", "private, no-store");
       res.setHeader("X-Content-Type-Options", "nosniff");
+      if (item.kind === "converted-audio") return await serveConvertedAudio(item, req, res, controller.signal);
       // Adapter inspection and decoder startup read the same playlist back to
       // back. Some live providers require the first segment to be requested
       // before accepting another playlist read. Share that initial snapshot;
@@ -793,6 +919,9 @@ export function createMediaService(ctx) {
         if (!resource || resource.userId !== req.user.id || resource.profileId !== item.profileId) continue;
         for (const child of resource.children?.values() || []) pending.push(child.slice('/api/media/'.length));
         for (const active of resource.controllers || []) active.abort();
+        resource.converter?.close();
+        conversions.delete(resource);
+        if (resource.bridgeId) bridged.delete(resource.bridgeId);
         // Close only this stream's idle transports. A pooled socket currently
         // being used by another viewer must remain connected.
         for (const socket of resource.sockets || [])
@@ -802,5 +931,5 @@ export function createMediaService(ctx) {
       res.json({ released: true });
     } catch (error) { next(error); }
   }
-  return { register, handler, heartbeatHandler, releaseHandler };
+  return { register, handler, heartbeatHandler, releaseHandler, audioConversionHandler };
 }

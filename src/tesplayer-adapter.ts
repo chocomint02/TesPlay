@@ -1,9 +1,9 @@
 import { PlaybackSessionSchema, type PlaybackSession, type PlayerEngineServices, type QualityRendition, type MediaTrack, type SubtitleTrack } from '@canvas-stream-player/contracts';
 import { MAX_HLS_PLAYLIST_BYTES, readBoundedText } from '@canvas-stream-player/player';
-import type { MediaItem, Playback } from './types';
+import type { MediaItem, Playback, PlaybackChoice } from './types';
 import { discoverAudioTracks, playbackPath } from './playback-selection';
 import { defaultPlayerPreferences, preferredLanguageTrack, preferredQuality } from './player-preferences';
-import { api, tesPlayFetch, AccessSessionExpiredError } from './api';
+import { api, ApiError, tesPlayFetch, AccessSessionExpiredError } from './api';
 
 const attributes = (line: string) => Object.fromEntries([...line.matchAll(/([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g)].map((m) => [m[1], m[2] ?? m[3]]));
 export class TesPlaySourceError extends Error {}
@@ -134,6 +134,24 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
       subtitles, restriction: null,
     });
   }
+  // Non-Plex video files whose audio the browser cannot decode (AC-3, DD+, DTS, TrueHD)
+  // keep their original video; the server converts the audio into a separate stream.
+  let converted = false;
+  const ownToken = (raw: string) => /^\/api\/(?:v1\/)?media\/([A-Za-z0-9_-]+)$/.exec(readableUrl(raw).pathname)?.[1];
+  const convertAudio = async (source: Playback, trackId: string | undefined, operationSignal: AbortSignal): Promise<Playback> => {
+    const token = ownToken(source.url);
+    if (!token) throw new TesPlaySourceError('This source plays audio the browser cannot decode.');
+    // Audio track IDs are file-audio-N (the Nth audio track, from 1) before and after conversion.
+    const fileTrack = /^file-audio-(\d+)$/.exec(trackId || '');
+    const track = fileTrack ? Number(fileTrack[1]) - 1 : null;
+    try {
+      const result = await api<{ audioUrl: string; selectedAudioTrackId: string; audioTracks: PlaybackChoice[] }>(`/media/${token}/audio-conversion`, { track }, undefined, operationSignal);
+      return { ...source, audioUrl: result.audioUrl, streamKind: 'dual-input', audioTracks: result.audioTracks, selectedAudioTrackId: result.selectedAudioTrackId };
+    } catch (reason) {
+      operationSignal.throwIfAborted();
+      throw new TesPlaySourceError(reason instanceof ApiError ? reason.message : 'The audio could not be converted for this browser.');
+    }
+  };
   const checkGeneration = (sessionId: string, generation?: string) => {
     if (sessionId !== current.id || generation !== current.generationId) throw new Error('This playback operation is out of date.');
   };
@@ -148,7 +166,13 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
       const qualityId=selection.qualityId || current.selectedQualityId || 'auto';
       let nextRoot=root;
       let replacement: PlaybackSession;
-      if (root.provider === 'plex' && selection.audioTrackId && item.connectionId) {
+      if (converted && selection.audioTrackId && selection.audioTrackId !== current.selectedAudioTrackId) {
+        // Another source track: start a new conversion and let go of the previous one.
+        const previous = root.audioUrl && ownToken(root.audioUrl);
+        nextRoot = await convertAudio(root, selection.audioTrackId, operationSignal);
+        replacement = await prepare(nextRoot, qualityId, operationSignal, nextRoot.selectedAudioTrackId);
+        if (previous) { ownedMedia.delete(`/media/${previous}`); void api(`/media/${previous}`, {}, 'DELETE', undefined, true).catch(() => {}); }
+      } else if (root.provider === 'plex' && selection.audioTrackId && item.connectionId) {
         const p = await api<Playback>(playbackPath(item,{...root.settings,audioTrackId:audioId,compatibility:compatible}),undefined,undefined,operationSignal);
         p.settings = {...root.settings,audioTrackId:audioId};
         replacement = await prepare(p,qualityId,operationSignal,audioId);
@@ -172,6 +196,17 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
     },
     requestCompatibility: async (sessionId, mode, _reason, operationSignal, _seek, generation) => {
       checkGeneration(sessionId, generation);
+      if (mode === 'audio-only' && root.provider !== 'plex' && root.type === 'video' && !root.audioUrl && !converted) {
+        const replacement = await convertAudio(root, selectedAudio, operationSignal);
+        const session = await prepare(replacement, 'auto', operationSignal, replacement.selectedAudioTrackId);
+        operationSignal.throwIfAborted();
+        checkGeneration(sessionId, generation);
+        converted = true;
+        root = replacement;
+        selectedAudio = session.selectedAudioTrackId || undefined;
+        current = session;
+        return session;
+      }
       if (!item.connectionId || root.provider !== 'plex' || compatible || mode === 'subtitle-extract') throw new Error('This source needs a supported codec. Plex titles can use Plex compatibility mode.');
       const replacement = await api<Playback>(playbackPath(item,{...root.settings,audioTrackId:selectedAudio?.startsWith('plex-audio-')?selectedAudio:root.settings?.audioTrackId,compatibility:true}), undefined, undefined, operationSignal);
       replacement.settings={...root.settings,compatibility:true};
