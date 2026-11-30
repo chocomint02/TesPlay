@@ -398,7 +398,10 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
     const subtitleResults = await pool(subtitleAddons, async addon => list((await fetchAddon(resourceUrl(addon, 'subtitles', id.type, id.videoId, extras), { signal: subtitleSignal })).subtitles));
     const subtitles = [...list(stream.subtitles), ...subtitleResults.flatMap(r => r.value || [])].slice(0, 100).flatMap(s => {
       try {
-        if (typeof s.url !== 'string' || !/\.(srt|vtt)(?:[?#]|$)/i.test(s.url)) return [];
+        if (typeof s.url !== 'string') return [];
+        // OpenSubtitles v3 and similar addons serve SRT from extensionless paths; reject only other explicit formats.
+        const ext = /\.([a-z0-9]{1,5})$/i.exec(new URL(s.url).pathname.split('/').pop() || '')?.[1]?.toLowerCase();
+        if (ext && !['srt', 'vtt'].includes(ext)) return [];
         const target = validateRemoteUrl(s.url).toString();
         return [{ id: hash(target), label: text(s.lang || 'Subtitles', 50), language: text(s.lang, 20), url: ctx.media.register(req, c, { url: target, kind: 'subtitle', access: { type: id.type, contentKind: id.type } }) }];
       } catch { return []; }
