@@ -2,7 +2,7 @@ import { PlaybackSessionSchema, type PlaybackSession, type PlayerEngineServices,
 import { MAX_HLS_PLAYLIST_BYTES, readBoundedText } from '@canvas-stream-player/player';
 import type { MediaItem, Playback, PlaybackChoice } from './types';
 import { discoverAudioTracks } from './playback-selection';
-import { defaultPlayerPreferences, preferredLanguageTrack, preferredQuality } from './player-preferences';
+import { defaultPlayerPreferences, preferredAudioTrack, preferredQuality } from './player-preferences';
 import { api, ApiError, tesPlayFetch, AccessSessionExpiredError } from './api';
 
 const attributes = (line: string) => Object.fromEntries([...line.matchAll(/([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g)].map((m) => [m[1], m[2] ?? m[3]]));
@@ -94,7 +94,7 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
         inspected = await playlist(url, operationSignal);
       }
       if (audioRenditions.length) {
-        if (useDefaults && p.settings?.audioTrackId === undefined) audioId = preferredLanguageTrack(tracks, playback.defaults?.audioLanguage || null)?.id || audioId;
+        if (useDefaults && p.settings?.audioTrackId === undefined) audioId = preferredAudioTrack(tracks, playback.defaults)?.id || audioId;
         const available=audioRenditions.filter(a=>!audioGroup || a['GROUP-ID']===audioGroup);
         const requested=audioRenditions[tracks.findIndex(t=>t.id===audioId)];
         const selected=available.includes(requested)?requested:available.find(a=>requested && a.LANGUAGE===requested.LANGUAGE)||available.find(a=>a.DEFAULT==='YES')||available[0];
@@ -121,7 +121,7 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
       if(!fileTracks){const catalogue=await discoverAudioTracks(audio || url,audio?'sound':'picture',operationSignal).catch(reason=>{operationSignal.throwIfAborted();if(reason instanceof AccessSessionExpiredError)throw reason;return {tracks:[],representationId:null};});fileTracks=catalogue.tracks;representationId=catalogue.representationId || undefined;}
       tracks = fileTracks;
     } else if (!tracks.length) tracks = [{id:'default-audio',kind:'audio',codec:'aac',language:null,label:'Default audio',default:true,forced:false,selector:{kind:'endpoint',resourceId:audio?'sound':'picture'}}];
-    if (useDefaults && p.settings?.audioTrackId === undefined) audioId = preferredLanguageTrack(tracks, (playback.defaults || defaultPlayerPreferences).audioLanguage)?.id || audioId;
+    if (useDefaults && p.settings?.audioTrackId === undefined) audioId = preferredAudioTrack(tracks, playback.defaults || defaultPlayerPreferences)?.id || audioId;
     const expiresAt = new Date(Date.now() + 12 * 3600000).toISOString();
     const endpoint = (raw: string, role: 'muxed' | 'video' | 'manifest' | 'audio', resourceId: string) => ({ resourceId, role, accessUrl: raw, route: readableUrl(raw).origin === location.origin ? 'secure-proxy' as const : 'direct' as const, mimeType: role === 'manifest' ? 'application/vnd.apple.mpegurl' : null, rangeSupported: kind !== 'continuous-ts', expiresAt, ...(p.type!=='hls' && fileTracks?.some(t=>t.selector?.kind==='file-track' && t.selector.resourceId===resourceId) ? {representation:'mediabunny-track-number-per-type-v1' as const,representationId} : {}) });
     const picture = endpoint(url, p.type === 'hls' ? 'manifest' : audio ? 'video' : 'muxed', 'picture');

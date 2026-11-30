@@ -204,6 +204,10 @@ function migratePlayerPreferences(db) {
     db.exec(
       "ALTER TABLE profile_player_preferences ADD COLUMN quality_id TEXT NOT NULL DEFAULT 'auto' CHECK(quality_id IN ('auto','1080p','720p','480p'))",
     );
+  if (!playerColumns.has("settings_json"))
+    db.exec(
+      "ALTER TABLE profile_player_preferences ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'",
+    );
 }
 
 function migrateAccountPreferences(db) {

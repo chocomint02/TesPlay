@@ -64,7 +64,18 @@ export type Library = {
   }[];
 };
 export type Preferences = { autoPlayNext: boolean };
-export type PlayerPreferences = { audioLanguage: string | null; subtitleLanguage: string | null; subtitlesEnabled: boolean; qualityId: 'auto' | '1080p' | '720p' | '480p' };
+export type SubtitleStyle = { size: number; textColor: string; backgroundOpacity: number; outline: boolean; bold: boolean; bottomOffset: number };
+export type PlayerPreferences = {
+  audioLanguage: string | null; subtitleLanguage: string | null; subtitlesEnabled: boolean; qualityId: 'auto' | '1080p' | '720p' | '480p';
+  secondaryAudioLanguage?: string | null; secondarySubtitleLanguage?: string | null;
+  subtitleStyle?: SubtitleStyle;
+  resizeMode?: 'fit' | 'fill';
+  holdToSpeed?: boolean; holdToSpeedRate?: 1.5 | 2 | 2.5 | 3;
+  doubleTapSeek?: 5 | 10 | 15 | 30;
+  showLoadingOverlay?: boolean;
+  streamAutoPlay?: 'manual' | 'first' | 'regex'; streamAutoPlayRegex?: string;
+  nextEpisodeMode?: 'percent' | 'minutes'; nextEpisodePercent?: number; nextEpisodeMinutes?: number;
+};
 export type PlaybackSettings = { audioTrackId?: string; subtitleTrackId?: string; qualityId?: string; compatibility?: boolean; startOver?: boolean; sourceId?: string };
 export type PlaybackChoice = { id: string; label: string; language?: string; codec?: string; selected?: boolean };
 export type StreamChoice = { id: string; label: string; description?: string; addon: string; unavailable?: boolean; unavailableReason?: string };

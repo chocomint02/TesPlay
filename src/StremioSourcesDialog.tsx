@@ -1,16 +1,25 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Play, RefreshCw } from 'lucide-react';
 import { api, errorMessage } from './api';
 import { Busy, Modal } from './components';
-import type { MediaItem, PlaybackOptions } from './types';
+import type { MediaItem, PlaybackOptions, PlayerPreferences } from './types';
+import { autoPlaySource } from './player-preferences';
 import './stremio.css';
 
 export default function StremioSourcesDialog({item,onClose,onPlay}:{item:MediaItem;onClose:()=>void;onPlay:(sourceId:string)=>void}) {
+  const onPlayRef=useRef(onPlay);onPlayRef.current=onPlay;
   const [options,setOptions]=useState<PlaybackOptions|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[refresh,setRefresh]=useState(0),[selected,setSelected]=useState('');
   useEffect(()=>{
     const controller=new AbortController();setLoading(true);setError('');setOptions(null);setSelected('');
-    void api<PlaybackOptions>(`/playback/options?${new URLSearchParams({connectionId:item.connectionId||'',itemId:item.id,kind:item.type,...(refresh?{refresh:'1'}:{})})}`,undefined,undefined,controller.signal)
-      .then(value=>{if(!controller.signal.aborted){setOptions(value);setSelected(value.sources?.find(source=>!source.unavailable)?.id||'');}})
+    // The profile's source rule may pick a source; a manual retry always shows the list.
+    const rule=refresh?Promise.resolve(null):api<PlayerPreferences>('/player/preferences',undefined,undefined,controller.signal).catch(()=>null);
+    void Promise.all([api<PlaybackOptions>(`/playback/options?${new URLSearchParams({connectionId:item.connectionId||'',itemId:item.id,kind:item.type,...(refresh?{refresh:'1'}:{})})}`,undefined,undefined,controller.signal),rule])
+      .then(([value,preferences])=>{
+        if(controller.signal.aborted)return;
+        const automatic=preferences?autoPlaySource(value.sources||[],preferences):undefined;
+        if(automatic){onPlayRef.current(automatic.id);return;}
+        setOptions(value);setSelected(value.sources?.find(source=>!source.unavailable)?.id||'');
+      })
       .catch(reason=>{if(!controller.signal.aborted)setError(errorMessage(reason));})
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>controller.abort();

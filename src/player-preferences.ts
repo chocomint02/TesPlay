@@ -1,6 +1,17 @@
-import type { PlaybackOptions, PlaybackSettings, PlayerPreferences } from './types';
+import type { PlaybackOptions, PlaybackSettings, PlayerPreferences, SubtitleStyle } from './types';
 
-export const defaultPlayerPreferences: PlayerPreferences = { audioLanguage: null, subtitleLanguage: null, subtitlesEnabled: false, qualityId: 'auto' };
+export const defaultSubtitleStyle: SubtitleStyle = { size: 100, textColor: '#ffffff', backgroundOpacity: 0, outline: true, bold: false, bottomOffset: 8 };
+export const defaultPlayerPreferences: PlayerPreferences = {
+  audioLanguage: null, subtitleLanguage: null, subtitlesEnabled: false, qualityId: 'auto',
+  secondaryAudioLanguage: null, secondarySubtitleLanguage: null, subtitleStyle: defaultSubtitleStyle,
+  resizeMode: 'fit', holdToSpeed: true, holdToSpeedRate: 2, doubleTapSeek: 10, showLoadingOverlay: true,
+  streamAutoPlay: 'manual', streamAutoPlayRegex: '', nextEpisodeMode: 'percent', nextEpisodePercent: 95, nextEpisodeMinutes: 2,
+};
+/** Older servers and saved snapshots can omit newer fields. */
+export const withPlayerDefaults = (value?: Partial<PlayerPreferences> | null): Required<PlayerPreferences> => ({
+  ...defaultPlayerPreferences, ...value,
+  subtitleStyle: { ...defaultSubtitleStyle, ...value?.subtitleStyle },
+} as Required<PlayerPreferences>);
 export const playbackLanguages = [['en', 'English'], ['nl', 'Dutch'], ['de', 'German'], ['fr', 'French'], ['es', 'Spanish'], ['it', 'Italian'], ['pt', 'Portuguese'], ['tr', 'Turkish'], ['pl', 'Polish'], ['ar', 'Arabic']] as const;
 export const playbackQualities = [['auto', 'Auto / original'], ['1080p', '1080p'], ['720p', '720p'], ['480p', '480p']] as const;
 
@@ -16,9 +27,31 @@ export function preferredLanguageTrack<T extends LanguageChoice>(tracks: T[], la
   return matches.find(track => track.selected || track.default) || matches[0];
 }
 
+export function preferredAudioTrack<T extends LanguageChoice>(tracks: T[], preferences?: PlayerPreferences | null) {
+  return preferredLanguageTrack(tracks, preferences?.audioLanguage || null) || preferredLanguageTrack(tracks, preferences?.secondaryAudioLanguage || null);
+}
+
 export function preferredSubtitleTrack<T extends LanguageChoice>(tracks: T[], preferences: PlayerPreferences) {
   if (!preferences.subtitlesEnabled) return undefined;
-  return preferences.subtitleLanguage ? preferredLanguageTrack(tracks, preferences.subtitleLanguage) : tracks.find(track => track.default) || tracks[0];
+  if (!preferences.subtitleLanguage) return tracks.find(track => track.default) || tracks[0];
+  return preferredLanguageTrack(tracks, preferences.subtitleLanguage) || preferredLanguageTrack(tracks, preferences.secondarySubtitleLanguage || null);
+}
+
+/** The first source whose label matches the saved pattern, or the first source for "first". */
+export function autoPlaySource<T extends { id: string; label?: string; addon?: string; description?: string; unavailable?: boolean }>(sources: T[], preferences: PlayerPreferences): T | undefined {
+  const playable = sources.filter(source => !source.unavailable);
+  if (preferences.streamAutoPlay === 'first') return playable[0];
+  if (preferences.streamAutoPlay !== 'regex' || !preferences.streamAutoPlayRegex) return undefined;
+  let pattern: RegExp;
+  try { pattern = new RegExp(preferences.streamAutoPlayRegex, 'i'); } catch { return undefined; }
+  return playable.find(source => pattern.test([source.addon, source.label, source.description].filter(Boolean).join(' ')));
+}
+
+/** Seconds before the end at which the next-episode card appears. */
+export function nextEpisodeLeadSeconds(duration: number, preferences: PlayerPreferences) {
+  if (!(duration > 0)) return 0;
+  const value = preferences.nextEpisodeMode === 'minutes' ? (preferences.nextEpisodeMinutes ?? 2) * 60 : duration * (100 - (preferences.nextEpisodePercent ?? 95)) / 100;
+  return Math.max(0, Math.min(duration, value));
 }
 
 export function preferredQuality(choices: { id: string; label?: string | null; height?: number | null }[], preferred: PlayerPreferences['qualityId']) {
@@ -32,7 +65,7 @@ export function preferredQuality(choices: { id: string; label?: string | null; h
 
 export function defaultPlaybackSettings(options: PlaybackOptions, preferences: PlayerPreferences): PlaybackSettings {
   return {
-    audioTrackId: preferredLanguageTrack(options.audio, preferences.audioLanguage)?.id || 'default',
+    audioTrackId: preferredAudioTrack(options.audio, preferences)?.id || 'default',
     subtitleTrackId: preferredSubtitleTrack(options.subtitles, preferences)?.id || 'off',
     qualityId: preferredQuality(options.qualities, preferences.qualityId),
   };

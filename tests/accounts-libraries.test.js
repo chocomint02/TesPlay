@@ -7,6 +7,7 @@ import {DatabaseSync} from 'node:sqlite';
 import http from 'node:http';
 import {createApp} from '../server/index.js';
 import {createStore} from '../server/store.js';
+import {defaultPlayerPreferences as P} from '../server/player-preferences.js';
 import {hashPassword} from '../server/security.js';
 const password='test password for libraries';
 async function fixture(t,dependencies={}) {
@@ -187,16 +188,16 @@ test('phone selection sends a playable title only to its paired screen and prese
 
 test('subtitle preference belongs to the selected profile, survives selection, and is deleted with the profile',async t=>{
  const f=await fixture(t);const original=(await f.owner('/api/auth/status')).data.activeProfileId;
- assert.deepEqual((await f.owner('/api/player/preferences')).data,{subtitleLanguage:null,subtitlesEnabled:false,audioLanguage:null,qualityId:'auto'});
+ assert.deepEqual((await f.owner('/api/player/preferences')).data,{...P,subtitleLanguage:null,subtitlesEnabled:false,audioLanguage:null,qualityId:'auto'});
  assert.equal((await f.owner('/api/player/preferences',{subtitleLanguage:'eng',subtitlesEnabled:true},'PATCH')).status,200);
  const second=(await f.owner('/api/profiles',{name:'Second',color:'#658a73'})).data.profiles.find(p=>p.id!==original);
  await f.owner(`/api/profiles/${second.id}/select`,{});
- assert.deepEqual((await f.owner('/api/player/preferences')).data,{subtitleLanguage:null,subtitlesEnabled:false,audioLanguage:null,qualityId:'auto'});
+ assert.deepEqual((await f.owner('/api/player/preferences')).data,{...P,subtitleLanguage:null,subtitlesEnabled:false,audioLanguage:null,qualityId:'auto'});
  assert.equal((await f.owner('/api/player/preferences',{subtitleLanguage:'en',subtitlesEnabled:'yes'},'PATCH')).status,400);
  await f.owner(`/api/profiles/${original}/select`,{});
- assert.deepEqual((await f.owner('/api/player/preferences')).data,{subtitleLanguage:'eng',subtitlesEnabled:true,audioLanguage:null,qualityId:'auto'});
+ assert.deepEqual((await f.owner('/api/player/preferences')).data,{...P,subtitleLanguage:'eng',subtitlesEnabled:true,audioLanguage:null,qualityId:'auto'});
  assert.equal((await f.owner(`/api/profiles/${original}`,{},'DELETE')).status,200);
- assert.deepEqual((await f.owner('/api/player/preferences')).data,{subtitleLanguage:null,subtitlesEnabled:false,audioLanguage:null,qualityId:'auto'});
+ assert.deepEqual((await f.owner('/api/player/preferences')).data,{...P,subtitleLanguage:null,subtitlesEnabled:false,audioLanguage:null,qualityId:'auto'});
  assert.equal((await f.owner(`/api/profiles/${second.id}`,{},'DELETE')).status,400);
  assert.deepEqual(f.store.db.prepare('PRAGMA foreign_key_check').all(),[]);
  const member=await f.member();assert.equal((await member.request(`/api/profiles/${second.id}`,{},'DELETE')).status,404);
@@ -207,11 +208,11 @@ test('household creation saves independent playback defaults and profile writes 
   const created=await f.owner('/api/accounts',{name:'New viewer',username:'new-viewer',password,playbackDefaults:defaults});
   assert.equal(created.status,201);
   const viewer=f.client(),login=await viewer('/api/auth/login',{username:'new-viewer',password});
-  assert.equal(login.status,200);assert.deepEqual((await viewer('/api/player/preferences')).data,defaults);
-  assert.deepEqual((await f.owner('/api/player/preferences')).data,{audioLanguage:null,subtitleLanguage:null,subtitlesEnabled:false,qualityId:'auto'});
+  assert.equal(login.status,200);assert.deepEqual((await viewer('/api/player/preferences')).data,{...P,...defaults});
+  assert.deepEqual((await f.owner('/api/player/preferences')).data,{...P,audioLanguage:null,subtitleLanguage:null,subtitlesEnabled:false,qualityId:'auto'});
   assert.throws(()=>f.store.savePlayerPreferences(f.store.findUser('owner@tesplay.test').id,login.data.activeProfileId,{qualityId:'720p'}),/profile was not found/);
   await viewer('/api/player/preferences',{audioLanguage:'en'},'PATCH');
-  assert.deepEqual((await viewer('/api/player/preferences')).data,{...defaults,audioLanguage:'en'});
+  assert.deepEqual((await viewer('/api/player/preferences')).data,{...P,...defaults,audioLanguage:'en'});
 });
 
 test('legacy subtitle preferences migrate without losing captions and new defaults remain available after reopening',async t=>{
@@ -224,10 +225,10 @@ test('legacy subtitle preferences migrate without losing captions and new defaul
   legacy.exec('ALTER TABLE profile_player_preferences RENAME TO old_player_preferences; CREATE TABLE profile_player_preferences (profile_id TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,subtitle_language TEXT,subtitles_enabled INTEGER NOT NULL DEFAULT 0); INSERT INTO profile_player_preferences SELECT profile_id,subtitle_language,subtitles_enabled FROM old_player_preferences; DROP TABLE old_player_preferences;');
   legacy.close();
   const migrated=createStore({dataDir});
-  assert.deepEqual(migrated.playerPreferences(user.id,profile.id),{subtitleLanguage:'eng',subtitlesEnabled:true,audioLanguage:null,qualityId:'auto'});
+  assert.deepEqual(migrated.playerPreferences(user.id,profile.id),{...P,subtitleLanguage:'eng',subtitlesEnabled:true,audioLanguage:null,qualityId:'auto'});
   migrated.savePlayerPreferences(user.id,profile.id,{audioLanguage:'nl',qualityId:'720p'});migrated.close();
   const reopened=createStore({dataDir});
-  try { assert.deepEqual(reopened.playerPreferences(user.id,profile.id),{subtitleLanguage:'eng',subtitlesEnabled:true,audioLanguage:'nl',qualityId:'720p'}); }
+  try { assert.deepEqual(reopened.playerPreferences(user.id,profile.id),{...P,subtitleLanguage:'eng',subtitlesEnabled:true,audioLanguage:'nl',qualityId:'720p'}); }
   finally { reopened.close(); }
 });
 

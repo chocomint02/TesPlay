@@ -1,18 +1,18 @@
-import {lazy,Suspense,useEffect,useRef,useState} from 'react';
-import {ArrowRight,Cable,Check,Clock,LogOut,Play,ShieldCheck,Users} from 'lucide-react';
-import {api,errorMessage} from './api';
+import {lazy,Suspense,useEffect,useState} from 'react';
+import {ArrowRight,Cable,Check,LogOut,ShieldCheck,Users} from 'lucide-react';
+import {errorMessage} from './api';
 import {Busy,ConnectorLogo} from './components';
 import Connections from './Connections';
 import AuthorizedBrowsers from './AuthorizedBrowsers';
 import ChangePassword from './ChangePassword';
-import type {Auth,Connection,Preferences,PlayerPreferences} from './types';
-import {defaultPlayerPreferences,normalizeLanguage,playbackLanguages,playbackQualities} from './player-preferences';
+import type {Auth,Connection,Preferences} from './types';
+import PlayerSettingsPanel from './PlayerSettingsPanel';
 import './settings-dashboard.css';
 const Accounts=lazy(()=>import('./Accounts'));
 type Section='account'|'connections'|'browsers'|'profiles'|'playback'|'accounts';
 const sections: {id:Section;label:string;description:string}[]=[
   {id:'account',label:'Account',description:'Your account details and screen shortcuts.'},
-  {id:'playback',label:'Playback',description:'Choose your autoplay, language, subtitle and quality preferences.'},
+  {id:'playback',label:'Player',description:'Playback, gestures, languages, subtitle style and source autoplay.'},
   {id:'browsers',label:'Browsers',description:'Review which browsers can access your account or control a screen.'},
   {id:'connections',label:'Connections',description:'Manage your connected services and libraries.'},
   {id:'profiles',label:'Profiles',description:'Switch profiles or manage your personal spaces.'},
@@ -31,10 +31,8 @@ export default function SettingsDashboard({auth,connections,preferences,preferen
 }) {
   const owner=auth.user?.role==='owner';
   const [section,setSection]=useState<Section>(()=>sectionFromUrl(owner));
-  const [subtitle,setSubtitle]=useState<PlayerPreferences>(defaultPlayerPreferences),[subtitleBusy,setSubtitleBusy]=useState(true),[subtitleReady,setSubtitleReady]=useState(false),[subtitleError,setSubtitleError]=useState('');
-  const [subtitleIdentity,setSubtitleIdentity]=useState(''),[changingPassword,setChangingPassword]=useState(false);
+  const [changingPassword,setChangingPassword]=useState(false);
   const identity=`${auth.user?.id}:${auth.activeProfileId}`;
-  const currentIdentity=useRef(identity);currentIdentity.current=identity;
   useEffect(()=>{
     function restoreSection(){
       if(new URLSearchParams(location.search).get('view')!=='settings')return;
@@ -58,34 +56,11 @@ export default function SettingsDashboard({auth,connections,preferences,preferen
     history.pushState(history.state,'',url.pathname+url.search+url.hash);
     setSection(next);
   }
-  useEffect(()=>{
-    if(section!=='playback')return;
-    const controller=new AbortController();setSubtitleBusy(true);setSubtitleReady(false);setSubtitleError('');
-    void api<PlayerPreferences>('/player/preferences',undefined,undefined,controller.signal).then(value=>{if(!controller.signal.aborted){setSubtitle(value);setSubtitleIdentity(identity);setSubtitleReady(true);}}).catch(e=>{if(!controller.signal.aborted)setSubtitleError(errorMessage(e));}).finally(()=>{if(!controller.signal.aborted)setSubtitleBusy(false);});
-    return()=>controller.abort();
-  },[identity,section]);
-  async function savePlaybackDefaults(value:PlayerPreferences){
-    setSubtitleBusy(true);setSubtitleError('');
-    try{const saved=await api<PlayerPreferences>('/player/preferences',value,'PATCH');if(currentIdentity.current===identity)setSubtitle(saved);}
-    catch(e){if(currentIdentity.current===identity)setSubtitleError(errorMessage(e));}finally{if(currentIdentity.current===identity)setSubtitleBusy(false);}
-  }
   if(!auth.user)return null;
   const user=auth.user,canManage=user.canManageConnections??owner;
   const currentSection=sections.find(item=>item.id===section)!;
   const profile=auth.profiles.find(p=>p.id===auth.activeProfileId);
-  const readySubtitle=subtitleReady&&subtitleIdentity===identity;
-  const languageValue=normalizeLanguage(subtitle.subtitleLanguage);
-  const audioValue=normalizeLanguage(subtitle.audioLanguage);
-  const playbackPanel=<article className="settings-card dashboard-panel"><div className="dashboard-panel-heading"><Play size={21}/><div><h2>Playback preferences</h2><p>Make playback feel right for {profile?.name||'your profile'}.</p></div></div>
-    <div className="dashboard-setting"><span><strong>Play the next episode</strong><small>Continue automatically when an episode ends.</small></span><button type="button" className="dashboard-switch" role="switch" aria-label="Play next episode automatically" aria-checked={preferences.autoPlayNext} disabled={preferencesBusy||!preferencesReady} onClick={()=>void onAutoplay(!preferences.autoPlayNext)}><span className="dashboard-switch-track" aria-hidden="true"><span/></span></button></div>
-    {!preferencesReady&&!preferencesBusy&&<button className="button ghost small" onClick={()=>void onReloadPreferences()}>Retry account preferences</button>}
-    <label className="dashboard-setting"><span><strong>Audio language</strong><small>Used when the title offers this language.</small></span><select aria-label="Preferred audio language" disabled={subtitleBusy||!readySubtitle} value={readySubtitle?audioValue:''} onChange={e=>void savePlaybackDefaults({...subtitle,audioLanguage:e.target.value||null})}><option value="">Automatic</option>{playbackLanguages.map(([code,label])=><option key={code} value={code}>{label}</option>)}{audioValue&&!playbackLanguages.some(([code])=>code===audioValue)&&<option value={audioValue}>{subtitle.audioLanguage}</option>}</select></label>
-    <div className="dashboard-setting"><span><strong>Subtitles by default</strong><small>Saved to your selected profile.</small></span><button type="button" className="dashboard-switch" role="switch" aria-label="Subtitles by default" aria-checked={readySubtitle&&subtitle.subtitlesEnabled} disabled={subtitleBusy||!readySubtitle} onClick={()=>void savePlaybackDefaults({...subtitle,subtitlesEnabled:!subtitle.subtitlesEnabled})}><span className="dashboard-switch-track" aria-hidden="true"><span/></span></button></div>
-    <label className="dashboard-setting"><span><strong>Subtitle language</strong><small>Used when the title offers this language.</small></span><select aria-label="Preferred subtitle language" disabled={subtitleBusy||!readySubtitle} value={readySubtitle?languageValue:''} onChange={e=>void savePlaybackDefaults({...subtitle,subtitleLanguage:e.target.value||null})}><option value="">Automatic</option>{playbackLanguages.map(([code,label])=><option key={code} value={code}>{label}</option>)}{languageValue&&!playbackLanguages.some(([code])=>code===languageValue)&&<option value={languageValue}>{subtitle.subtitleLanguage}</option>}</select></label>
-    <label className="dashboard-setting"><span><strong>Playback quality</strong><small>Uses the nearest available quality.</small></span><select aria-label="Preferred playback quality" disabled={subtitleBusy||!readySubtitle} value={subtitle.qualityId} onChange={e=>void savePlaybackDefaults({...subtitle,qualityId:e.target.value as PlayerPreferences['qualityId']})}>{playbackQualities.map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
-    {subtitleError&&<p className="form-error" role="alert">{subtitleError}</p>}
-    <button className="text-button dashboard-history" onClick={onHistory}><Clock size={16}/>View watch history<ArrowRight size={16}/></button>
-  </article>;
+  const playbackPanel=<PlayerSettingsPanel identity={identity} profileName={profile?.name||'your profile'} preferences={preferences} preferencesBusy={preferencesBusy} preferencesReady={preferencesReady} onAutoplay={onAutoplay} onReloadPreferences={onReloadPreferences} onHistory={onHistory}/>;
   const connectionsPanel=<article className="settings-card dashboard-panel"><div className="dashboard-panel-heading"><Cable size={21}/><div><h2>Your connections</h2><p>{canManage?'Your personal connections and libraries shared with you.':'Libraries shared with your account.'}</p></div></div>
     {connections.map(c=><div className="dashboard-connection" key={c.id}><ConnectorLogo type={c.type}/><div><strong>{c.name}</strong><small>{c.configured?'Connected':'Setup needed'}</small></div><button className="button ghost small" onClick={()=>onBrowse(c)}>Browse</button></div>)}
     {!connections.length&&<p className="form-help">{canManage?'Connect a library to make this space yours.':'Your server owner can share libraries with you.'}</p>}

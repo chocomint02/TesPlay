@@ -1,6 +1,6 @@
 import { initializeStoreSchema } from "./store-schema.js";
 import { installBrowserSessions } from './browser-sessions.js';
-import { validatePlayerPreferences, defaultPlayerPreferences } from './player-preferences.js';
+import { validatePlayerPreferences, defaultPlayerPreferences, extendedPlayerFields, readExtendedPlayerPreferences } from './player-preferences.js';
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
 import { resolve } from "node:path";
@@ -38,8 +38,9 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
   chmodSync(dbPath, 0o600);
   initializeStoreSchema(db, { itemKey });
   const writePlayerPreferences = (profileId, value) => db.prepare(
-    'INSERT INTO profile_player_preferences (profile_id,subtitle_language,subtitles_enabled,audio_language,quality_id) VALUES (?,?,?,?,?) ON CONFLICT(profile_id) DO UPDATE SET subtitle_language=excluded.subtitle_language,subtitles_enabled=excluded.subtitles_enabled,audio_language=excluded.audio_language,quality_id=excluded.quality_id',
-  ).run(profileId, value.subtitleLanguage, Number(value.subtitlesEnabled), value.audioLanguage, value.qualityId);
+    'INSERT INTO profile_player_preferences (profile_id,subtitle_language,subtitles_enabled,audio_language,quality_id,settings_json) VALUES (?,?,?,?,?,?) ON CONFLICT(profile_id) DO UPDATE SET subtitle_language=excluded.subtitle_language,subtitles_enabled=excluded.subtitles_enabled,audio_language=excluded.audio_language,quality_id=excluded.quality_id,settings_json=excluded.settings_json',
+  ).run(profileId, value.subtitleLanguage, Number(value.subtitlesEnabled), value.audioLanguage, value.qualityId,
+    JSON.stringify(Object.fromEntries(extendedPlayerFields.map(key => [key, value[key] ?? defaultPlayerPreferences[key]]))));
   const browsers = installBrowserSessions(db);
 
   function profiles(userId) {
@@ -362,7 +363,7 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
     playerPreferences(userId, profileId) {
       if (!db.prepare("SELECT id FROM profiles WHERE id=? AND user_id=?").get(profileId,userId)) throw httpError(404,"That profile was not found.");
       const row=db.prepare("SELECT * FROM profile_player_preferences WHERE profile_id=?").get(profileId);
-      return { subtitleLanguage:row?.subtitle_language || null, subtitlesEnabled:Boolean(row?.subtitles_enabled), audioLanguage:row?.audio_language || null, qualityId:row?.quality_id || 'auto' };
+      return { subtitleLanguage:row?.subtitle_language || null, subtitlesEnabled:Boolean(row?.subtitles_enabled), audioLanguage:row?.audio_language || null, qualityId:row?.quality_id || 'auto', ...readExtendedPlayerPreferences(row?.settings_json) };
     },
     savePlayerPreferences(userId, profileId, value) {
       const saved=validatePlayerPreferences(value,this.playerPreferences(userId,profileId));

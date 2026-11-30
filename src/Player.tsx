@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   X,
   LoaderCircle,
-  SkipForward,
 } from "lucide-react";
 import { errorMessage } from "./api";
 import type { MediaItem, Playback, PlaybackSettings } from "./types";
@@ -134,28 +133,15 @@ export default function Player({
       onCancel={event=>{if(remoteOnly)event.preventDefault();else onClose();}}
     >
       <div className="player-shell">
-        {!remoteOnly && <header className="player-header">
-          <div>
-            <span className="small-caps">{item.source}</span>
-            <h2>{item.title}</h2>
-          </div>
-          <div className="player-actions">
-            <button
-              className="icon-button"
-              aria-label="Close player"
-              onClick={onClose}
-            >
-              <X />
-            </button>
-          </div>
-        </header>}
         <div className="video-stage canvas-stage">
           {loading && !error && (
             <div className="player-loading">
+              {(item.backdrop||item.poster)&&<img className="player-loading-art" src={item.backdrop||item.poster} alt=""/>}
               <LoaderCircle size={35} className="spin" />
               <span>Getting your video ready</span>
             </div>
           )}
+          {!remoteOnly && !playback && <button className="icon-button player-floating-close" aria-label="Close player" onClick={onClose}><X /></button>}
           {playback?.type === 'external' ? <div className="empty"><p>This source cannot supply a playable stream to TesPlayer.</p></div> : (
             playback && <TesPlayer onRemoteState={onRemoteState} remoteOnly={remoteOnly}
               key={`${item.connectionId || item.source}:${item.type}:${item.id}`}
@@ -166,6 +152,9 @@ export default function Player({
               autoStart={true}
               onRetry={()=>setResolveAttempt(n=>n+1)}
               previous={previous} next={next} onNavigate={onNext}
+              onClose={remoteOnly?undefined:onClose}
+              episodes={!remoteOnly&&item.type==='episode'?(episodesLoading?<p role="status">Loading seasons and episodes…</p>:episodesError?<p className="form-error" role="alert">{episodesError}</p>:episodes.length>0&&onNext?<EpisodeSelector compact items={episodes} current={item} onSelect={onNext}/>:undefined):undefined}
+              upNext={next&&onNext?{item:next,countdown,onPlay:()=>onNext(next),onStay:()=>setAutoplayCancelled(true)}:undefined}
               onProgress={(seconds, duration, state) => {
                 resumeRef.current=seconds;
                 progressCallback.current?.(item, Math.min(seconds, 604800), Math.min(duration, 604800),state);
@@ -181,47 +170,11 @@ export default function Player({
             />
           )}
         </div>
-        {!remoteOnly&&item.type==='episode'&&<div className="player-episode-picker">{episodesLoading?<p role="status">Loading seasons and episodes…</p>:episodesError?<p className="form-error" role="alert">{episodesError}</p>:episodes.length>0&&onNext?<EpisodeSelector compact items={episodes} current={item} onSelect={onNext}/>:null}</div>}
         {error && (
           <div className="player-error" role="alert">
             <span>{error}{remoteOnly?" Choose another title on your phone.":""}</span>{!remoteOnly&&!playback&&<button className="button ghost small" onClick={()=>setResolveAttempt(n=>n+1)}>Try again</button>}
           </div>
         )}
-        {!remoteOnly && <footer className={`player-footer ${ended && next ? "has-next" : ""}`}>
-          <span>
-            {item.type === "audio"
-              ? "AUDIO"
-              : item.source === "Open cinema"
-                ? "Open movie collection"
-                : "Video for use while parked"}
-          </span>
-          <span>
-            {ended && next && onNext ? (
-              <span className="next-episode-actions">
-                {countdown !== null && (
-                  <>
-                    <span role="status">{item.type === "episode" ? "Next episode" : "Next video"} in {countdown}s</span>
-                    <button
-                      className="button ghost small"
-                      onClick={() => setAutoplayCancelled(true)}
-                    >
-                      Stay here
-                    </button>
-                  </>
-                )}
-                <button
-                  className="button primary small"
-                  onClick={() => onNext(next)}
-                >
-                  Next: {next.title}
-                  <SkipForward size={16} />
-                </button>
-              </span>
-            ) : (
-              item.categoryLabel || item.category
-            )}
-          </span>
-        </footer>}
       </div>
     </dialog>
   );

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../server/index.js";
 import { createStore } from '../server/store.js';
+import { defaultPlayerPreferences } from '../server/player-preferences.js';
 import {
   encryptJSON,
   decryptJSON,
@@ -629,10 +630,10 @@ test('signup validates and saves playback defaults, and settings updates preserv
   const defaults={audioLanguage:'nl',subtitleLanguage:'en',subtitlesEnabled:true,qualityId:'720p'};
   const created=await f.request('/api/auth/setup',{method:'POST',body:{...body,playbackDefaults:defaults}});
   assert.equal(created.status,201);
-  assert.deepEqual((await f.request('/api/player/preferences')).data,defaults);
+  assert.deepEqual((await f.request('/api/player/preferences')).data,{...defaultPlayerPreferences,...defaults});
   assert.equal((await f.request('/api/player/preferences',{method:'PATCH',body:{qualityId:'1080p'}})).status,200);
   assert.equal((await f.request('/api/player/preferences',{method:'PATCH',body:{subtitleLanguage:'nl',subtitlesEnabled:false}})).status,200);
-  const expected={...defaults,qualityId:'1080p',subtitleLanguage:'nl',subtitlesEnabled:false};
+  const expected={...defaultPlayerPreferences,...defaults,qualityId:'1080p',subtitleLanguage:'nl',subtitlesEnabled:false};
   assert.deepEqual((await f.request('/api/player/preferences')).data,expected);
   for(const invalid of [{},{qualityId:'4k'},{audioLanguage:12},{subtitlesEnabled:'true'},{subtitleLanguage:'bad language'},{unknown:true},[]])
     assert.equal((await f.request('/api/player/preferences',{method:'PATCH',body:invalid})).status,400);
