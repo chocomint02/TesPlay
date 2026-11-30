@@ -169,6 +169,7 @@ export function registerRemoteRoutes(
         "volume",
         "mute",
         "captions",
+        "subtitle-delay",
         "rate",
         "fullscreen",
         "load",
@@ -201,6 +202,11 @@ export function registerRemoteRoutes(
       ![0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].includes(value)
     )
       throw httpError(400, "Choose a supported playback speed.");
+    if (
+      command === "subtitle-delay" &&
+      (!Number.isFinite(value) || Math.abs(value) > 60)
+    )
+      throw httpError(400, "Subtitle timing must be within 60 seconds.");
     if (!room.clients.size)
       throw httpError(
         409,
@@ -218,7 +224,7 @@ export function registerRemoteRoutes(
       command,
       ...(item && sourceId ? {settings:{sourceId}} : {}),
       ...(item ? { item } : {}),
-      ...(["seek", "seek-to", "volume", "mute", "rate"].includes(command)
+      ...(["seek", "seek-to", "volume", "mute", "rate", "subtitle-delay"].includes(command)
         ? { value }
         : {}),
     };
@@ -295,6 +301,10 @@ export function registerRemoteRoutes(
     if(state.fullscreenLocked!==undefined && typeof state.fullscreenLocked!=="boolean")
       throw httpError(400,"Playback state contains an invalid flag.");
     clean.fullscreenLocked=state.fullscreenLocked===true;
+    // Optional: screens from before subtitle timing support omit it.
+    if (state.subtitleDelaySeconds !== undefined && (!Number.isFinite(state.subtitleDelaySeconds) || Math.abs(state.subtitleDelaySeconds) > 60))
+      throw httpError(400, "Playback state contains an invalid value.");
+    clean.subtitleDelaySeconds = state.subtitleDelaySeconds ?? 0;
     if (req.body.item) {
       const validated = validateRemoteItem(req);
       item = Object.fromEntries(

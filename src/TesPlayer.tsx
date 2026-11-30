@@ -6,13 +6,14 @@ import LiveIndicator from "./LiveIndicator";
 import { Modal } from "./components";
 import { useEffect, useRef, useState } from 'react';
 import { LoaderCircle, Radio, ChevronRight, ChevronLeft, Captions, Minus, Plus, Gauge, Languages, SkipBack, SkipForward } from 'lucide-react';
-import { createTesPlayerEngine, probeMediaCapabilities, parseSubtitles, activeCuesAt } from '@canvas-stream-player/player';
+import { createTesPlayerEngine, probeMediaCapabilities, parseSubtitles, activeCuesAt, loadSubtitleResource } from '@canvas-stream-player/player';
 import { DEFAULT_PLAYER_POLICY } from '@canvas-stream-player/contracts';
 import type { PlayerEngine, PlayerSnapshot, PlayerCommand, PlayerSubtitleCue } from '@canvas-stream-player/contracts';
 import type { MediaItem, Playback, PlayerPreferences } from './types';
 import { defaultPlayerPreferences, preferredSubtitleTrack } from './player-preferences';
 import { createTesPlayAdapter, TesPlaySourceError } from './tesplayer-adapter';
 import {startPlexPlaybackHeartbeat} from './plex-playback-heartbeat';
+import { clampSubtitleDelay, formatSubtitleDelay, stepSubtitleDelay, subtitleLookupPosition } from './subtitle-delay';
 
 const time = (seconds: number) => {
   const whole = Math.floor(Math.max(0, seconds));
@@ -41,6 +42,9 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
   const [scrub, setScrub] = useState<number | null>(null);
   const [localCues, setLocalCues] = useState<PlayerSubtitleCue[]>([]);
   const [localCaptions, setLocalCaptions] = useState(false);
+  const [subtitleDelay, setSubtitleDelay] = useState(0);
+  // Full cue list for the selected track, loaded only while a delay is applied. null cues: timing cannot be shifted.
+  const [shiftedCues, setShiftedCues] = useState<{ trackId: string; cues: PlayerSubtitleCue[] | null } | null>(null);
   const surface=useRef<HTMLDivElement>(null);
   const controls=useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -69,7 +73,8 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
   };
   useEffect(()=>{const remote=(e:Event)=>{if((e as CustomEvent).detail.command==='fullscreen')toggleFullscreen();};window.addEventListener('aperture:remote',remote);return()=>window.removeEventListener('aperture:remote',remote);},[immersive,remoteOnly]);
   const remoteReporter = useRef(onRemoteState); remoteReporter.current = onRemoteState;
-  useEffect(()=>{const state=remotePlayback(snapshot, remoteOnly || fullscreen || immersive, localCaptions, localCues.length > 0, remoteOnly);remoteReporter.current?.(failed?{...state,phase:"error"}:state);},[snapshot,fullscreen,immersive,remoteOnly,localCaptions,localCues.length,failed]);
+  useEffect(()=>{const state=remotePlayback(snapshot, remoteOnly || fullscreen || immersive, localCaptions, localCues.length > 0, remoteOnly, subtitleDelay);remoteReporter.current?.(failed?{...state,phase:"error"}:state);},[snapshot,fullscreen,immersive,remoteOnly,localCaptions,localCues.length,failed,subtitleDelay]);
+  useEffect(()=>{const remote=(event:Event)=>{const {command,value}=(event as CustomEvent<{command:string;value?:number}>).detail;if(command==='subtitle-delay')setSubtitleDelay(clampSubtitleDelay(value??0));};window.addEventListener('aperture:remote',remote);return()=>window.removeEventListener('aperture:remote',remote);},[]);
   useEffect(()=>{
     const remote=(event:Event)=>{
       if ((event as CustomEvent).detail.command !== 'captions') return;
@@ -110,7 +115,7 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
     let lastSavedPhase = '';
     retryPending.current=false;
     setSnapshot(null); setBusy(true); setFailed(false); setMessage('Getting your stream ready');
-    setLocalCues([]); setLocalCaptions(false);
+    setLocalCues([]); setLocalCaptions(false); setSubtitleDelay(0); setShiftedCues(null);
     const save = (completed = false, stopped = false) => {
       if (!active || !didPlay || didComplete) return;
       const state = active.getSnapshot();
@@ -188,6 +193,23 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
       setupQueue.current = task.catch(() => {}).then(async () => { await active?.destroy(); }).catch(() => {});
     };
   }, [playback]);
+  const shiftTrackId = subtitleDelay !== 0 && !localCaptions ? snapshot?.selectedSubtitleTrackId ?? null : null;
+  useEffect(() => {
+    const track = engine.current?.getSnapshot().subtitleTracks.find(candidate => candidate.id === shiftTrackId);
+    if (!track || shiftedCues?.trackId === track.id) return;
+    const controller = new AbortController();
+    const format = track.format === 'srt' ? 'srt' : 'webvtt';
+    // Load the whole file so cues can be looked up at a shifted position. Live, windowed
+    // subtitle playlists cannot be shifted and keep the engine's own timing.
+    void loadSubtitleResource(new URL(track.url, location.href).href, format, controller.signal, { credentials: 'same-origin', fetchFn: tesPlayFetch })
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setShiftedCues({ trackId: track.id, cues: result.live ? null : result.cues });
+        if (result.live) setSubtitleDelay(0);
+      })
+      .catch(() => { if (!controller.signal.aborted) { setShiftedCues({ trackId: track.id, cues: null }); setSubtitleDelay(0); } });
+    return () => controller.abort();
+  }, [shiftTrackId, shiftedCues?.trackId]);
   const dispatch = async (command: PlayerCommand) => { try { await engine.current?.dispatch(command); } catch (reason) { error(reason); } };
   const toggle = async () => {
     const player = engine.current;
@@ -219,7 +241,7 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
     const now=performance.now();if(lastTap.current.side===side && now-lastTap.current.time<350){lastTouchSeek.current=now;skip(side);lastTap.current={time:0,side:''};}else lastTap.current={time:now,side};
   };
   const chooseSubtitle=async(trackId:string|null)=>{
-    const track=snapshot?.subtitleTracks.find(s=>s.id===trackId);setLocalCaptions(false);setSubtitleMenu(false);
+    const track=snapshot?.subtitleTracks.find(s=>s.id===trackId);setLocalCaptions(false);setSubtitleMenu(false);setSubtitleDelay(0);
     try{await engine.current?.dispatch({type:'select-subtitle-track',trackId});const value={subtitleLanguage:track?.language||subtitlePreferences.current.subtitleLanguage,subtitlesEnabled:!!trackId};subtitlePreferences.current=await api<PlayerPreferences>('/player/preferences',value,'PATCH');}catch(reason){error(reason);}
   };
   const subtitleToggle=()=>{setSubtitleMenu(open=>!open);setAudioMenu(false);setSettings(false);};
@@ -227,7 +249,13 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
   const cycleQuality=()=>{const sequence=['auto',...qualities.map(q=>q.id)];void dispatch({type:'select-quality',qualityId:sequence[(sequence.indexOf(snapshot?.selectedQualityId||'auto')+1)%sequence.length]});};
   const audioUnlockRequired = !!snapshot && snapshot.audioTracks.length > 0 && !snapshot.audioUnlocked;
   const showControls=controlsVisible || snapshot?.phase!=='playing' || audioUnlockRequired || busy || settings || subtitleMenu || audioMenu;
-  const captions = localCaptions ? activeCuesAt(localCues, position) : snapshot?.activeSubtitleCues || [];
+  const selectedSubtitle = snapshot?.subtitleTracks.find(track => track.id === snapshot.selectedSubtitleTrackId);
+  const shifted = selectedSubtitle && shiftedCues?.trackId === selectedSubtitle.id ? shiftedCues : null;
+  const lookupPosition = subtitleLookupPosition(position, subtitleDelay);
+  const captions = localCaptions ? activeCuesAt(localCues, lookupPosition)
+    : subtitleDelay === 0 || shifted?.cues === null ? snapshot?.activeSubtitleCues || []
+    : shifted?.cues ? activeCuesAt(shifted.cues, lookupPosition) : [];
+  const delayAvailable = localCaptions ? localCues.length > 0 : !!selectedSubtitle && shifted?.cues !== null;
   return <div ref={surface} className={`tesplayer sutro-player ${immersive?'immersive':''} ${!remoteOnly&&showControls?'controls-visible':''}`} aria-label="TesPlayer" onPointerMove={remoteOnly?undefined:reveal} onKeyDownCapture={event=>{if(remoteOnly)return;reveal();if(event.key==='Escape' && immersive){event.preventDefault();event.stopPropagation();setImmersive(false);}}} onKeyDown={(event) => {
     if(remoteOnly)return;
     if (!(event.target instanceof HTMLElement) || event.target.closest('input, select, button')) return;
@@ -287,8 +315,8 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
 
         </div>}
       {!remoteOnly&&audioMenu&&<div className="tesplayer-settings subtitle-choices" role="dialog" aria-label="Audio tracks"><strong>Audio</strong>{snapshot?.audioTracks.length?snapshot.audioTracks.map(track=><button className="player-choice" key={track.id} disabled={busy} aria-pressed={snapshot.selectedAudioTrackId===track.id} onClick={()=>{setAudioMenu(false);void dispatch({type:'select-audio-track',trackId:track.id});}}>{track.label||track.language||'Audio'}</button>):<p>This source supplies its default audio track only.</p>}<button className="text-button" onClick={()=>setAudioMenu(false)}>Close</button></div>}
-      {!remoteOnly&&subtitleMenu&&<div className="tesplayer-settings subtitle-choices" role="dialog" aria-label="Subtitle languages"><strong>Subtitles</strong><button className="player-choice" aria-pressed={!localCaptions&&!snapshot?.selectedSubtitleTrackId} onClick={()=>void chooseSubtitle(null)}>Off</button>{snapshot?.subtitleTracks.length?snapshot.subtitleTracks.map(track=><button className="player-choice" key={track.id} aria-pressed={snapshot.selectedSubtitleTrackId===track.id} onClick={()=>void chooseSubtitle(track.id)}>{track.label}</button>):<p>No subtitle tracks available for this title.</p>}{!!localCues.length&&<button className="player-choice" onClick={()=>{setLocalCaptions(true);setSubtitleMenu(false);}}>Your subtitles</button>}<button className="text-button" onClick={()=>{setPasteCaptions(true);setSubtitleMenu(false);}}>Paste subtitles</button><button className="text-button" onClick={()=>setSubtitleMenu(false)}>Close</button></div>}
+      {!remoteOnly&&subtitleMenu&&<div className="tesplayer-settings subtitle-choices" role="dialog" aria-label="Subtitle languages"><strong>Subtitles</strong><button className="player-choice" aria-pressed={!localCaptions&&!snapshot?.selectedSubtitleTrackId} onClick={()=>void chooseSubtitle(null)}>Off</button>{snapshot?.subtitleTracks.length?snapshot.subtitleTracks.map(track=><button className="player-choice" key={track.id} aria-pressed={snapshot.selectedSubtitleTrackId===track.id} onClick={()=>void chooseSubtitle(track.id)}>{track.label}</button>):<p>No subtitle tracks available for this title.</p>}{!!localCues.length&&<button className="player-choice" aria-pressed={localCaptions} onClick={()=>{setLocalCaptions(true);setSubtitleMenu(false);}}>Your subtitles</button>}{(localCaptions||!!snapshot?.selectedSubtitleTrackId)&&<div className="subtitle-timing"><div className="player-setting-row"><span>Timing</span><div className="player-stepper"><button aria-label="Show subtitles earlier" disabled={!delayAvailable} onClick={()=>setSubtitleDelay(value=>stepSubtitleDelay(value,-1))}><Minus size={18}/></button><output aria-live="polite">{formatSubtitleDelay(subtitleDelay)}</output><button aria-label="Show subtitles later" disabled={!delayAvailable} onClick={()=>setSubtitleDelay(value=>stepSubtitleDelay(value,1))}><Plus size={18}/></button></div></div><p>{delayAvailable?subtitleDelay!==0?<>Adjusted for this title. <button className="text-button" onClick={()=>setSubtitleDelay(0)}>Reset</button></>:'If subtitles appear after the speech, choose −.':'Timing can\'t be adjusted for this live subtitle track.'}</p></div>}<button className="text-button" onClick={()=>{setPasteCaptions(true);setSubtitleMenu(false);}}>Paste subtitles</button><button className="text-button" onClick={()=>setSubtitleMenu(false)}>Close</button></div>}
     </div>
-    {pasteCaptions&&<Modal title="Add subtitles" onClose={()=>setPasteCaptions(false)}><p>Paste VTT or SRT subtitle text here.</p><textarea aria-label="Subtitle text" rows={8} maxLength={2*1024*1024} value={captionText} onChange={e=>setCaptionText(e.target.value)}/><button className="button primary" onClick={()=>{const cues=parseSubtitles(captionText,captionText.trimStart().startsWith('WEBVTT')?'webvtt':'srt');setLocalCues(cues);setLocalCaptions(true);setPasteCaptions(false);void dispatch({type:'select-subtitle-track',trackId:null});}}>Use subtitles</button></Modal>}
+    {pasteCaptions&&<Modal title="Add subtitles" onClose={()=>setPasteCaptions(false)}><p>Paste VTT or SRT subtitle text here.</p><textarea aria-label="Subtitle text" rows={8} maxLength={2*1024*1024} value={captionText} onChange={e=>setCaptionText(e.target.value)}/><button className="button primary" onClick={()=>{const cues=parseSubtitles(captionText,captionText.trimStart().startsWith('WEBVTT')?'webvtt':'srt');setLocalCues(cues);setLocalCaptions(true);setSubtitleDelay(0);setPasteCaptions(false);void dispatch({type:'select-subtitle-track',trackId:null});}}>Use subtitles</button></Modal>}
   </div>;
 }
