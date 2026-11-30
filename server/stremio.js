@@ -430,7 +430,7 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
         // Addons can repeat a file; duplicate track IDs would make the entries indistinguishable in the player.
         if (seenSubtitles.has(trackId)) return [];
         seenSubtitles.add(trackId);
-        return [{ id: trackId, language: text(s.lang, 20), url: ctx.media.register(req, c, { url: target, kind: 'subtitle', access: { type: id.type, contentKind: id.type } }) }];
+        return [{ id: trackId, language: text(s.lang, 20), url: ctx.media.register(req, c, { url: target, kind: 'subtitle', language: text(s.lang, 20), access: { type: id.type, contentKind: id.type } }) }];
       } catch { return []; }
     }));
     res.json({ provider: 'stremio', url, type: hls ? 'hls' : 'video', streamKind: 'direct-file', subtitles, sourceId: selected.id, message: selected.addon.manifest.name });

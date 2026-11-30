@@ -1258,6 +1258,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
               headers,
               allowedPrivateHosts: privateHosts(c.config.url),
               kind: "subtitle",
+              language: x.languageCode,
             }),
           }));
         return res.json({

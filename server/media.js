@@ -12,6 +12,7 @@ import { Readable } from "node:stream";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { convertedAudioLayout, createAudioConverter, probeAudioSource } from "./audio-conversion.js";
+import { subtitleText } from "./subtitle-text.js";
 
 // Pool by origin AND the validated DNS address. A later DNS answer cannot
 // reuse a socket to an address that the current request did not authorize.
@@ -274,6 +275,10 @@ export async function relayResumable(first, res, span, reopen, signal, wait = de
 }
 
 export async function readBody(stream, max = 16 * 1024 * 1024) {
+  return (await readBytes(stream, max)).toString("utf8");
+}
+
+export async function readBytes(stream, max = 16 * 1024 * 1024) {
   const parts = [];
   let size = 0;
   for await (const chunk of stream) {
@@ -284,7 +289,7 @@ export async function readBody(stream, max = 16 * 1024 * 1024) {
     }
     parts.push(chunk);
   }
-  return Buffer.concat(parts).toString("utf8");
+  return Buffer.concat(parts);
 }
 
 export async function remoteData(url, options = {}) {
@@ -857,7 +862,7 @@ export function createMediaService(ctx) {
       if (item.kind === "subtitle")
         return res
           .type("text/vtt")
-          .send(subtitleToVtt(await readBody(upstream, 2 * 1024 * 1024)));
+          .send(subtitleToVtt(subtitleText(await readBytes(upstream, 2 * 1024 * 1024), item.language)));
       // Only media/artwork/text subtitles can be served through the authenticated proxy.
       if (
         !/^(?:video\/|audio\/|image\/(?:png|jpeg|jpg|webp|gif|avif)(?:;|$)|application\/(?:octet-stream|x-subrip|mp4)(?:;|$)|text\/(?:vtt|plain)(?:;|$))/i.test(
