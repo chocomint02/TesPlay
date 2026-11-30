@@ -7,6 +7,8 @@ import { realpath, stat } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { once } from "node:events";
+import { Readable } from "node:stream";
 
 // Pool by origin AND the validated DNS address. A later DNS answer cannot
 // reuse a socket to an address that the current request did not authorize.
@@ -189,6 +191,83 @@ export async function requestRemote(input, options = {}, depth = 0) {
   }
   response.finalUrl = u.toString();
   return response;
+}
+
+const CONTENT_RANGE = /^bytes (\d+)-(\d+)\/(\d+|\*)$/;
+// Consecutive reconnects allowed without receiving any new data.
+export const MEDIA_RESUME_ATTEMPTS = 4;
+
+// The byte span a provider's file response promises, or null when an early
+// close could not be detected (no length) or continued (no byte positions).
+export function resumableSpan(response) {
+  const length = Number(response.headers["content-length"]);
+  if (!Number.isSafeInteger(length) || length <= 0) return null;
+  if (response.statusCode === 206) {
+    const match = CONTENT_RANGE.exec(String(response.headers["content-range"] || ""));
+    if (!match) return null;
+    const start = Number(match[1]), end = Number(match[2]);
+    if (end - start + 1 !== length) return null;
+    return { start, end, total: match[3] };
+  }
+  if (response.statusCode === 200) return { start: 0, end: length - 1, total: String(length) };
+  return null;
+}
+
+// A continuation must be the same file, starting exactly where delivery stopped.
+function continues(original, next, offset, span) {
+  const match = CONTENT_RANGE.exec(String(next.headers["content-range"] || ""));
+  if (next.statusCode !== 206 || !match || Number(match[1]) !== offset || Number(match[2]) > span.end) return false;
+  if (span.total !== "*" && match[3] !== "*" && match[3] !== span.total) return false;
+  for (const name of ["etag", "last-modified"])
+    if (original.headers[name] && next.headers[name] && original.headers[name] !== next.headers[name]) return false;
+  return true;
+}
+
+// Relays a provider's media file. When the provider closes the connection early,
+// request the remaining bytes and continue the same response, so the player
+// does not see the drop. Gives up (closing the response, as before) when the
+// provider cannot continue the same file or keeps failing without progress.
+export async function relayResumable(first, res, span, reopen, signal, wait = delay) {
+  let upstream = first, offset = span.start, failures = 0;
+  for (;;) {
+    try {
+      for await (const chunk of upstream) {
+        offset += chunk.length;
+        failures = 0;
+        if (!res.write(chunk)) await once(res, "drain", { signal });
+      }
+    } catch {
+      // A provider that closes early surfaces here; completeness is checked below.
+    }
+    if (signal.aborted) return upstream.destroy();
+    if (offset > span.end) return res.end();
+    upstream.destroy();
+    if (++failures > MEDIA_RESUME_ATTEMPTS) {
+      console.warn("TesPlay media: the provider kept closing this stream early; stopping.");
+      return res.destroy();
+    }
+    console.warn(`TesPlay media: the provider closed a stream early; resuming (attempt ${failures} of ${MEDIA_RESUME_ATTEMPTS}).`);
+    try {
+      await wait(500 * failures, undefined, { signal });
+      const next = await reopen(`bytes=${offset}-${span.end}`);
+      if ([408, 429, 500, 502, 503, 504].includes(next.statusCode)) {
+        // Busy or briefly unavailable: count it and try again.
+        next.destroy();
+        upstream = Readable.from([]);
+        continue;
+      }
+      if (!continues(first, next, offset, span)) {
+        next.destroy();
+        console.warn("TesPlay media: the provider cannot continue this stream from the same position; stopping.");
+        return res.destroy();
+      }
+      upstream = next;
+    } catch {
+      if (signal.aborted) return;
+      // Connection failed: count it and try again with nothing to read.
+      upstream = Readable.from([]);
+    }
+  }
 }
 
 export async function readBody(stream, max = 16 * 1024 * 1024) {
@@ -679,6 +758,17 @@ export function createMediaService(ctx) {
         return res.end();
       }
       res.once("close", () => upstream.destroy());
+      // Media files can be continued from the last delivered byte when a provider
+      // closes its connection early. Playlist segments and artwork keep the simple relay.
+      const span = !item.hlsChild && item.kind !== "artwork" ? resumableSpan(upstream) : null;
+      if (span)
+        return await relayResumable(upstream, res, span, (range) => requestRemote(item.url, {
+          headers: { ...currentHeaders, Range: range },
+          allowedPrivateHosts: item.allowedPrivateHosts,
+          timeout: 45000,
+          signal: controller.signal,
+          onSocket: retainSocket,
+        }), controller.signal);
       upstream.once("error", () => res.destroy());
       upstream.pipe(res);
     } catch (error) {
