@@ -1,0 +1,34 @@
+/* Dropdown replacement: a large row that opens a sheet of choice cards. */
+.choice-trigger { display: flex; align-items: center; gap: 12px; min-width: min(260px, 100%); max-width: 100%; min-height: 52px; padding: 10px 14px 10px 16px; color: var(--text); font: inherit; text-align: left; background: var(--raised); border: 1px solid var(--line); border-radius: 14px; cursor: pointer; transition: border-color 140ms var(--ease), background-color 140ms var(--ease); }
+.choice-trigger:hover:not(:disabled) { border-color: #ffffff38; }
+.choice-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.choice-trigger:disabled { opacity: .5; cursor: default; }
+.choice-trigger strong { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.choice-trigger > svg { flex: none; color: var(--muted); }
+.choice-trigger-icon { display: grid; place-items: center; flex: none; color: var(--secondary); }
+.choice-trigger-title { flex: none; color: var(--secondary); font-size: 14px; }
+.choice-trigger-title + strong { text-align: right; }
+
+.modal.choice-sheet { width: min(560px, calc(100vw - 24px)); max-height: min(86dvh, 760px); border-radius: 24px; background: var(--surface); }
+.choice-sheet .modal-content { display: flex; flex-direction: column; max-height: inherit; padding: 24px; }
+.choice-sheet .modal-head { flex: none; margin-bottom: 16px; }
+.choice-sheet .modal-head h2 { font-size: 22px; font-weight: 700; }
+.choice-cards { display: grid; gap: 10px; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 2px; }
+.choice-cards button { display: flex; align-items: center; gap: 16px; min-height: 64px; padding: 16px 18px; color: var(--text); font: inherit; text-align: left; background: var(--raised); border: 2px solid transparent; border-radius: 16px; cursor: pointer; transition: border-color 140ms var(--ease), background-color 140ms var(--ease); }
+.choice-cards button:hover { background: color-mix(in srgb, var(--text) 8%, var(--raised)); }
+.choice-cards button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.choice-cards button[aria-checked=true] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--raised)); }
+.choice-card-text { display: grid; gap: 4px; flex: 1; min-width: 0; }
+.choice-card-text strong { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; white-space: pre-line; }
+.choice-card-text small { color: var(--secondary); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-line; }
+.choice-card-mark { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border: 2px solid #ffffff40; border-radius: 50%; }
+.choice-cards button[aria-checked=true] .choice-card-mark { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+
+@media (max-width: 600px) {
+  .choice-trigger { width: 100%; }
+  .modal.choice-sheet { width: 100%; max-width: none; max-height: 88dvh; margin: auto 0 0; border-bottom: 0; border-radius: 24px 24px 0 0; animation: choice-sheet-up .24s var(--ease); }
+  .choice-sheet .modal-content { padding: 20px 16px calc(16px + env(safe-area-inset-bottom, 0px)); }
+  .choice-cards button { min-height: 68px; }
+}
+@keyframes choice-sheet-up { from { transform: translateY(32px); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .modal.choice-sheet { animation: none; } }

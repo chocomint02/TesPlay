@@ -164,3 +164,10 @@
   .media-details-phone-footer { position: sticky; bottom: 0; z-index: 3; background: linear-gradient(0deg, var(--bg) 70%, transparent); }
 }
 @media (prefers-reduced-motion: reduce) { .modal.wide.media-details-modal { animation: none; } }
+
+/* Playback choices: one large row each, opening a sheet of cards. */
+.media-details-modal .media-details-options { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; overflow: visible; border: 0; border-radius: 0; }
+.media-details-modal .media-details-choice { width: 100%; min-width: 0; }
+.media-details-modal .media-details-choice strong { font-size: 14px; }
+.media-details-checks label { min-height: 44px; font-size: 14px; }
+.media-details-checks input { width: 20px; height: 20px; flex-basis: 20px; }
