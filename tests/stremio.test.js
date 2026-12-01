@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createApp} from '../server/index.js';
 import {stremioManifestUrl,stremioManifest,stremioSupports,stremioIdentity,stremioStreamReason} from '../server/stremio.js';
-import {catalogManifest,streamManifest,configuredUrl,stremioProviderFixture} from './helpers/stremio-fixture.js';
+import {catalogManifest,streamManifest,configuredUrl,animeUrl,stremioProviderFixture} from './helpers/stremio-fixture.js';
 
 async function fixture(t){
   const dataDir=await mkdtemp(join(tmpdir(),'tesplay-stremio-'));
@@ -108,6 +108,23 @@ test('catalogs search and paginate without exposing URLs; episode IDs and next n
   const next=await f.request('/episodes/next'+query(c,firstEpisode.id));assert.equal(next.data.item.id,episodes.data.items[2].id);
   await f.request('/playback/options'+query(c,firstEpisode.id));assert.ok(f.state.requests.some(url=>url.includes('/stream/series/ttseries%3Afirst.json')));
   assert.equal((await f.request('/episodes'+query(c,'not-a-media-id'))).status,400);
+});
+
+test('anime-typed catalogs show as series rows and their titles open, list episodes and find sources',async t=>{
+  const f=await fixture(t),c=await f.connect();
+  assert.equal((await f.request('/stremio/addon',{connectionId:c.id,url:animeUrl})).status,201);
+  const anime=(await f.request(`/stremio/${c.id}/catalogs`)).data.catalogs.find(row=>row.type==='anime');
+  assert.equal(anime.kind,'series');assert.match(anime.name,/Top Anime/);
+  assert.ok((await f.request(`/stremio/${c.id}/catalogs?kind=series&search=1`)).data.catalogs.some(row=>row.id===anime.id));
+  assert.ok(!(await f.request(`/stremio/${c.id}/catalogs?kind=movie`)).data.catalogs.some(row=>row.id===anime.id));
+  const items=(await f.request('/catalog'+query(c,'',{category:anime.id,kind:'anime'}))).data.items;
+  assert.deepEqual(items.map(i=>[i.title,i.type,i.contentKind]),[['Sample anime','series','series'],['Sample anime film','series','series']]);
+  const show=await f.request('/episodes'+query(c,items[0].id));assert.equal(show.data.items.length,1);assert.equal(show.data.items[0].type,'episode');assert.equal(show.data.items[0].seriesId,items[0].id);
+  const options=await f.request('/playback/options'+query(c,show.data.items[0].id));assert.equal(options.data.sources[0].label,'Anime direct');
+  assert.ok(f.state.requests.some(url=>url.includes('anime.example')&&url.includes('/stream/series/mal%3A1%3A1%3A1.json')));
+  const film=await f.request('/episodes'+query(c,items[1].id));assert.equal(film.data.items.length,1);assert.equal(film.data.items[0].type,'movie');
+  const filmOptions=await f.request('/playback/options'+query(c,film.data.items[0].id));assert.equal(filmOptions.data.item.title,'Sample anime film');assert.equal(filmOptions.data.sources.length,1);
+  assert.ok(f.state.requests.some(url=>url.includes('anime.example')&&url.includes('/stream/movie/mal%3A2.json')));
 });
 
 test('sources resolve to authenticated TesPlayer media, reject torrents, renew and invalidate when addons change',async t=>{

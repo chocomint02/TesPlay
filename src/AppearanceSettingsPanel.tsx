@@ -25,8 +25,8 @@ function useHomeCatalogs(connections: Connection[]) {
     const controller = new AbortController();
     setCatalogs(null); setError('');
     void Promise.all(connections.filter(c => c.type === 'stremio' && c.configured).map(async c => {
-      const root = await api<{ catalogs?: { id: string; name: string; type: string }[] }>(`/stremio/${c.id}/catalogs`, undefined, undefined, controller.signal);
-      return (root.catalogs || []).filter(entry => !c.access || c.access.kinds.includes(entry.type))
+      const root = await api<{ catalogs?: { id: string; name: string; type: string; kind?: string }[] }>(`/stremio/${c.id}/catalogs`, undefined, undefined, controller.signal);
+      return (root.catalogs || []).filter(entry => !c.access || c.access.kinds.includes(entry.kind || entry.type))
         .map(entry => ({ key: catalogKey(c.id, entry.type, entry.id), title: entry.name, addonTitle: entry.name, source: c.name, type: entry.type }));
     })).then(lists => { if (!controller.signal.aborted) setCatalogs(lists.flat()); })
       .catch(reason => { if (!controller.signal.aborted) { setError(errorMessage(reason)); setCatalogs([]); } });
@@ -107,7 +107,7 @@ export default function AppearanceSettingsPanel({ connections, profileName }: { 
         <div className="home-row-order"><button className="icon-button" aria-label={`Move ${row.title} up`} disabled={off || index === 0} onClick={() => move(index, -1)}><ArrowUp size={16} /></button><button className="icon-button" aria-label={`Move ${row.title} down`} disabled={off || index === ordered.length - 1} onClick={() => move(index, 1)}><ArrowDown size={16} /></button></div>
         {renaming === row.key
           ? <form className="home-row-rename" onSubmit={e => { e.preventDefault(); rename(index); }}><input aria-label={`Name for ${row.addonTitle}`} autoFocus maxLength={80} value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') setRenaming(null); }} /><button className="button primary small">Save</button><button type="button" className="button ghost small" onClick={() => setRenaming(null)}>Cancel</button></form>
-          : <div className="home-row-name"><strong>{row.title}</strong><small>{[row.source, row.type === 'series' ? 'Series' : row.type === 'movie' ? 'Movies' : row.type, row.title !== row.addonTitle ? `was “${row.addonTitle}”` : ''].filter(Boolean).join(' · ')}</small></div>}
+          : <div className="home-row-name"><strong>{row.title}</strong><small>{[row.source, row.type === 'series' ? 'Series' : row.type === 'movie' ? 'Movies' : row.type.charAt(0).toUpperCase() + row.type.slice(1), row.title !== row.addonTitle ? `was “${row.addonTitle}”` : ''].filter(Boolean).join(' · ')}</small></div>}
         <div className="home-row-actions">
           <button className={`icon-button ${a.heroSources.includes(row.key) ? 'active' : ''}`} aria-pressed={a.heroSources.includes(row.key)} aria-label={`Use ${row.title} in the hero`} title="Use in the hero" disabled={off || row.hidden} onClick={() => toggleHero(row.key)}><Star size={16} /></button>
           <button className="icon-button" aria-label={`Rename ${row.title}`} title="Rename" disabled={off} onClick={() => { setRenaming(row.key); setDraft(row.title); }}><Pencil size={16} /></button>

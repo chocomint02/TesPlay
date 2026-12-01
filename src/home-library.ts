@@ -1,7 +1,7 @@
 import type { Connection, MediaItem } from './types';
 export type HomeShelf = { id: string; title: string; connectionId: string; items: MediaItem[]; parent?: MediaItem; kind?: string; category?:string };
 export type HomeResult = { shelves: HomeShelf[]; issues: string[] };
-export type HomeCatalog = { items: MediaItem[]; catalogs?: {id:string;name:string;type:string}[]; partial?: boolean };
+export type HomeCatalog = { items: MediaItem[]; catalogs?: {id:string;name:string;type:string;kind?:string}[]; partial?: boolean };
 type Request = (path: string, signal: AbortSignal) => Promise<HomeCatalog>;
 const message = (e: unknown) => e instanceof Error ? e.message : 'The library could not load.';
 /** Catalog key shared by Home rows, hero sources and the Home settings list. */
@@ -34,7 +34,7 @@ export async function loadHomeConnection(c: Connection, request: Request, signal
     if (!c.configured) return { shelves, issues: ['Finish setting up this connection in Connections.'] };
     if (c.type === 'stremio') {
       const root = await request(`/stremio/${c.id}/catalogs`, signal);
-      const catalogs = select((root.catalogs || []).filter(entry => !c.access || c.access.kinds.includes(entry.type)).map(entry => ({ ...entry, key: catalogKey(c.id, entry.type, entry.id) })));
+      const catalogs = select((root.catalogs || []).filter(entry => !c.access || c.access.kinds.includes(entry.kind || entry.type)).map(entry => ({ ...entry, key: catalogKey(c.id, entry.type, entry.id) })));
       collect(await Promise.allSettled(catalogs.map(entry => catalog(entry.type, '', entry.id))), catalogs.map(entry=>entry.name),
         (result,index)=>shelf(catalogs[index].key,catalogs[index].name,result.items,{kind:catalogs[index].type,category:catalogs[index].id}));
     } else issues.push('This provider does not have a supported library integration.');

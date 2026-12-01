@@ -11,6 +11,11 @@ const hash = value => createHash('sha256').update(value).digest('hex').slice(0, 
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 500 && !/[\x00-\x1f]/.test(value);
 const list = value => Array.isArray(value) ? value : [];
+// Stremio types are free-form: AIOMetadata, Kitsu and MAL addons publish "anime" catalogs, others "tv" or "channel".
+// TesPlay keeps the addon's own type for addon requests and shows anything that is not a movie as a series.
+const validType = value => typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,39}$/i.test(value);
+export const stremioKind = type => type === 'movie' ? 'movie' : 'series';
+const standardType = type => type === 'movie' || type === 'series';
 
 export function stremioManifestUrl(value) {
   if (typeof value !== 'string' || value.length > 8000) throw providerError('Paste a configured Stremio addon link.');
@@ -29,7 +34,7 @@ export function stremioManifest(value) {
     if (!resource || !['catalog', 'meta', 'stream', 'subtitles'].includes(resource.name)) return [];
     return [{ name: resource.name, types: strings(resource.types), ...(resource.idPrefixes ? { idPrefixes: strings(resource.idPrefixes) } : {}) }];
   });
-  const catalogs = list(value.catalogs).slice(0, 32).filter(c => c && ['movie', 'series'].includes(c.type) && validId(c.id)).map(c => ({
+  const catalogs = list(value.catalogs).slice(0, 32).filter(c => c && validType(c.type) && validId(c.id)).map(c => ({
     id: c.id, type: c.type, name: text(c.name || value.name, 100),
     extra: (Array.isArray(c.extra) ? c.extra : list(c.extraSupported).map(name => ({name,isRequired:list(c.extraRequired).includes(name)})))
       .slice(0, 12).filter(e => e && validId(e.name)).map(e => ({ name: e.name, isRequired: e.isRequired === true, options: strings(e.options) })),
@@ -78,7 +83,7 @@ function identity(raw) {
   try {
     if (typeof raw !== 'string' || raw.length > 3000 || !/^[A-Za-z0-9_-]+$/.test(raw)) throw new Error();
     const [type, metaId, videoId] = JSON.parse(Buffer.from(raw, 'base64url').toString());
-    if (!['movie', 'series'].includes(type) || !validId(metaId) || videoId !== null && !validId(videoId)) throw new Error();
+    if (!validType(type) || !validId(metaId) || videoId !== null && !validId(videoId)) throw new Error();
     return { type, metaId, videoId: videoId || metaId };
   } catch { throw providerError('Choose a title from your Stremio library.'); }
 }
@@ -286,33 +291,45 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
 
   function catalogs(c, kind = 'all') {
     return list(c.config.addons).filter(a => a.enabled && a.showCatalogs).flatMap(addon => addon.manifest.catalogs.flatMap(catalog => {
-      if (kind !== 'all' && catalog.type !== kind || c.access && !c.access.kinds.includes(catalog.type)) return [];
-      return [{ id: hash(`${addon.key}:${catalog.type}:${catalog.id}`), name: `${addon.manifest.name} · ${catalog.name}`, type: catalog.type, addon, catalog }];
+      const display = stremioKind(catalog.type);
+      if (kind !== 'all' && catalog.type !== kind && display !== kind || c.access && !c.access.kinds.includes(display)) return [];
+      return [{ id: hash(`${addon.key}:${catalog.type}:${catalog.id}`), name: `${addon.manifest.name} · ${catalog.name}`, type: catalog.type, kind: display, addon, catalog }];
     }));
   }
-  const allowed = (req, c, type) => ctx.assertAccess?.(req, c, { type, contentKind: type });
+  const allowed = (req, c, type) => ctx.assertAccess?.(req, c, { type: stremioKind(type), contentKind: stremioKind(type) });
   const artwork = (req, c, url) => {
     if (typeof url !== 'string') return undefined;
     try { return ctx.media.register(req, c, { kind: 'artwork', url: validateRemoteUrl(url).toString() }); } catch { return undefined; }
   };
-  function mediaItem(req, c, meta, video) {
-    const type = meta.type === 'series' ? 'series' : 'movie';
+  // `type` is the addon type the title was listed under; `single` marks a non-movie title without episodes, played as one video.
+  function mediaItem(req, c, meta, video, type = meta.type, single = false) {
+    if (!validType(type)) type = 'movie';
+    const kind = stremioKind(type);
     const minutes = /^(\d+(?:\.\d+)?)\s*m(?:in(?:ute)?s?)?$/i.exec(String(video?.runtime || meta.runtime || '').trim());
     const duration = minutes ? Number(minutes[1]) * 60 : 0;
     return { id: stremioIdentity(type, meta.id, video?.id || null), connectionId: c.id, providerType: 'stremio', source: c.name,
-      title: text(video?.title || meta.name), type: video ? 'episode' : type, contentKind: type,
+      title: text(video?.title || meta.name), type: video ? 'episode' : single ? 'movie' : kind, contentKind: kind,
       description: text(video?.overview || meta.description, 6000), poster: artwork(req, c, video?.thumbnail || meta.poster), backdrop: artwork(req, c, meta.background),
       year: text(meta.releaseInfo, 30), publishedAt: typeof (video?.released || meta.released) === 'string' ? (video?.released || meta.released) : undefined,
       ...(duration > 0 && duration <= 604800 ? { duration } : {}),
-      ...(video ? { seriesId: stremioIdentity('series', meta.id), seasonNumber: Number.isSafeInteger(video.season) && video.season >= 0 ? video.season : 0, episodeNumber: Number.isSafeInteger(video.episode) && video.episode >= 0 ? video.episode : undefined, subtitle: text(meta.name) } : {}) };
+      ...(video ? { seriesId: stremioIdentity(type, meta.id), seasonNumber: Number.isSafeInteger(video.season) && video.season >= 0 ? video.season : 0, episodeNumber: Number.isSafeInteger(video.episode) && video.episode >= 0 ? video.episode : undefined, subtitle: text(meta.name) } : {}) };
+  }
+  // Addons often list a title under one type ("anime") and describe it under another ("series"), so try those too.
+  const typeCandidates = (type, episode) => standardType(type) ? [type] : [type, ...(episode ? ['series', 'movie'] : ['movie', 'series'])];
+  function supporting(c, resource, type, id, episode = false) {
+    const types = typeCandidates(type, episode);
+    return list(c.config.addons).flatMap(addon => {
+      const match = types.find(t => stremioSupports(addon, resource, t, id));
+      return match ? [{ addon, type: match }] : [];
+    });
   }
   async function metadata(c, type, id) {
     return cached(`${fingerprint(c)}:meta:${type}:${id}`, async () => {
-      const addons = list(c.config.addons).filter(a => stremioSupports(a, 'meta', type, id));
+      const addons = supporting(c, 'meta', type, id);
       const signal = AbortSignal.timeout(10000);
-      const results = await pool(addons, async addon => {
-        const data = await fetchAddon(resourceUrl(addon, 'meta', type, id), { signal });
-        if (data.meta?.id !== id || data.meta.type !== type) throw providerError('Title details unavailable.');
+      const results = await pool(addons, async ({ addon, type: asked }) => {
+        const data = await fetchAddon(resourceUrl(addon, 'meta', asked, id), { signal });
+        if (data.meta?.id !== id || !validType(data.meta.type) || standardType(type) && data.meta.type !== type) throw providerError('Title details unavailable.');
         return data.meta;
       });
       const result = results.find(r => r.value);
@@ -322,9 +339,12 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
   }
   async function episodes(req, c, raw) {
     const id = identity(raw); allowed(req, c, id.type);
-    if (id.type !== 'series') return [];
+    if (id.type === 'movie') return [];
     const meta = await metadata(c, id.type, id.metaId);
-    return list(meta.videos).slice(0, 5000).filter(v => v && validId(v.id)).map(v => mediaItem(req, c, meta, v)).sort((a, b) => a.seasonNumber - b.seasonNumber || (a.episodeNumber ?? 0) - (b.episodeNumber ?? 0));
+    const videos = list(meta.videos).slice(0, 5000).filter(v => v && validId(v.id));
+    // An anime film is often listed as "anime" with no episodes: offer the title itself as the one thing to play.
+    if (!videos.length && id.type !== 'series') return [mediaItem(req, c, meta, null, id.type, true)];
+    return videos.map(v => mediaItem(req, c, meta, v, id.type)).sort((a, b) => a.seasonNumber - b.seasonNumber || (a.episodeNumber ?? 0) - (b.episodeNumber ?? 0));
   }
   app.get('/api/stremio/:id/catalogs', route(async (req, res) => {
     const c = get(req, req.params.id);
@@ -356,8 +376,8 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
       const extra = { ...(q ? { search: q } : {}), ...(entry.catalog.extra.some(e => e.name === 'skip') ? { skip: String((page - 1) * limit) } : {}) };
       if (page > 1 && !entry.catalog.extra.some(e => e.name === 'skip')) return { items: [], hasMore: false };
       const data = await cached(`${fingerprint(c)}:catalog:${entry.id}:${JSON.stringify(extra)}`, () => fetchAddon(resourceUrl(entry.addon, 'catalog', entry.type, entry.catalog.id, extra), { signal }), 120, req.query.refresh === '1');
-      const metas = list(data.metas).filter(m => m && validId(m.id) && m.type === entry.type);
-      return { items: metas.slice(0, limit).map(m => mediaItem(req, c, m)), hasMore: metas.length >= limit && entry.catalog.extra.some(e => e.name === 'skip') };
+      const metas = list(data.metas).filter(m => m && validId(m.id) && (m.type === entry.type || standardType(m.type) && !standardType(entry.type)));
+      return { items: metas.slice(0, limit).map(m => mediaItem(req, c, m, null, entry.type)), hasMore: metas.length >= limit && entry.catalog.extra.some(e => e.name === 'skip') };
     });
     if (results.length && results.every(r => r.failed)) throw providerError('Your Stremio catalogs could not load. Check the enabled addons.', 502);
     const items = [...new Map(results.flatMap(r => r.value?.items || []).map(i => [i.id, i])).values()];
@@ -373,10 +393,10 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
   async function streams(req, c, raw) {
     const id = identity(raw); allowed(req, c, id.type);
     return cached(`${fingerprint(c)}:streams:${raw}`, async () => {
-      const addons = list(c.config.addons).filter(a => stremioSupports(a, 'stream', id.type, id.videoId));
+      const addons = supporting(c, 'stream', id.type, id.videoId, id.videoId !== id.metaId);
       const signal = AbortSignal.timeout(10000);
-      const results = await pool(addons, async addon => {
-        const data = await fetchAddon(resourceUrl(addon, 'stream', id.type, id.videoId), { signal });
+      const results = await pool(addons, async ({ addon, type }) => {
+        const data = await fetchAddon(resourceUrl(addon, 'stream', type, id.videoId), { signal });
         return list(data.streams).slice(0, 100).filter(s => s && typeof s === 'object').map((stream, index) => ({ stream, addon,
           id: hash(`${addon.key}:${index}:${stream.url || stream.infoHash || stream.externalUrl || ''}`),
           label: text(stream.name || addon.manifest.name, 100), description: text(stream.description || stream.title, 500),
@@ -389,8 +409,9 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
     const c = ctx.getConnection(req, req.query.connectionId); if (c.type !== 'stremio') return next();
     const id = identity(req.query.itemId); allowed(req, c, id.type);
     const [result, meta] = await Promise.all([streams(req, c, req.query.itemId), metadata(c, id.type, id.metaId).catch(() => null)]);
-    const video = meta && id.type === 'series' ? list(meta.videos).find(v => v?.id === id.videoId) : null;
-    res.json({ ...(meta && (id.type === 'movie' || video) ? { item: mediaItem(req, c, meta, video) } : {}), audio: [], subtitles: [], qualities: [], sources: result.values.map(s => ({ id: s.id, label: s.label, description: s.description, addon: s.addon.manifest.name, unavailable: Boolean(s.reason), unavailableReason: s.reason })),
+    const video = meta && id.type !== 'movie' ? list(meta.videos).find(v => v?.id === id.videoId) : null;
+    const single = Boolean(meta && !video && id.type !== 'movie' && id.type !== 'series' && id.videoId === id.metaId);
+    res.json({ ...(meta && (id.type === 'movie' || video || single) ? { item: mediaItem(req, c, meta, video, id.type, single) } : {}), audio: [], subtitles: [], qualities: [], sources: result.values.map(s => ({ id: s.id, label: s.label, description: s.description, addon: s.addon.manifest.name, unavailable: Boolean(s.reason), unavailableReason: s.reason })),
       note: result.partial ? 'Some addons could not respond. You can use another source or try again.' : !result.hasAddons ? 'Enable a stream addon, or paste a configured addon link in Connections.' : !result.values.length ? 'Your enabled addons found no sources for this title.' : '' });
   }));
   app.get('/api/playback', route(async (req, res, next) => {
@@ -415,8 +436,8 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
         probe.resume();
       } catch { /* The player can still try the original direct-file source if HEAD is unavailable. */ }
     }
-    const url = ctx.media.register(req, c, { url: stream.url, headers, kind: hls ? 'hls' : 'video', access: { type: id.type, contentKind: id.type } });
-    const subtitleAddons = list(c.config.addons).filter(a => stremioSupports(a, 'subtitles', id.type, id.videoId));
+    const url = ctx.media.register(req, c, { url: stream.url, headers, kind: hls ? 'hls' : 'video', access: { type: stremioKind(id.type), contentKind: stremioKind(id.type) } });
+    const subtitleAddons = supporting(c, 'subtitles', id.type, id.videoId, id.videoId !== id.metaId);
     const extras = Object.fromEntries(['videoHash', 'videoSize', 'filename'].flatMap(key => {
       const value = stream.behaviorHints?.[key]; return ['string', 'number'].includes(typeof value) ? [[key, String(value).slice(0, 500)]] : [];
     }));
@@ -435,9 +456,9 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
     if (!extras.filename && releaseName) extras.filename = releaseName.slice(0, 500);
     const video = { hash: extras.videoHash || null, release: releaseName ? releaseInfo(releaseName) : null };
     const subtitleSignal = AbortSignal.timeout(5000);
-    const subtitleResults = await pool(subtitleAddons, async addon => list((await fetchAddon(resourceUrl(addon, 'subtitles', id.type, id.videoId, extras), { signal: subtitleSignal })).subtitles));
+    const subtitleResults = await pool(subtitleAddons, async ({ addon, type }) => list((await fetchAddon(resourceUrl(addon, 'subtitles', type, id.videoId, extras), { signal: subtitleSignal })).subtitles));
     const seenSubtitles = new Set();
-    const subtitles = labelSubtitles(rankSubtitles([...list(stream.subtitles).map(s => ({ ...s, addonName: selected.addon.manifest.name })), ...subtitleResults.flatMap((r, i) => (r.value || []).map(s => ({ ...s, addonName: subtitleAddons[i].manifest.name })))].slice(0, 100).filter(s => s && typeof s === 'object'), video).flatMap(s => {
+    const subtitles = labelSubtitles(rankSubtitles([...list(stream.subtitles).map(s => ({ ...s, addonName: selected.addon.manifest.name })), ...subtitleResults.flatMap((r, i) => (r.value || []).map(s => ({ ...s, addonName: subtitleAddons[i].addon.manifest.name })))].slice(0, 100).filter(s => s && typeof s === 'object'), video).flatMap(s => {
       try {
         if (typeof s.url !== 'string') return [];
         // OpenSubtitles v3 and similar addons serve SRT from extensionless paths; reject only other explicit formats.
@@ -447,7 +468,7 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
         // Addons can repeat a file; duplicate track IDs would make the entries indistinguishable in the player.
         if (seenSubtitles.has(trackId)) return [];
         seenSubtitles.add(trackId);
-        return [{ id: trackId, language: text(s.lang, 20), ...(s.match ? { match: s.match } : {}), source: text(s.addonName, 60), ...(subtitleName(s) ? { name: text(subtitleName(s), 200) } : {}), url: ctx.media.register(req, c, { url: target, kind: 'subtitle', language: text(s.lang, 20), access: { type: id.type, contentKind: id.type } }) }];
+        return [{ id: trackId, language: text(s.lang, 20), ...(s.match ? { match: s.match } : {}), source: text(s.addonName, 60), ...(subtitleName(s) ? { name: text(subtitleName(s), 200) } : {}), url: ctx.media.register(req, c, { url: target, kind: 'subtitle', language: text(s.lang, 20), access: { type: stremioKind(id.type), contentKind: stremioKind(id.type) } }) }];
       } catch { return []; }
     }));
     res.json({ provider: 'stremio', url, type: hls ? 'hls' : 'video', streamKind: 'direct-file', subtitles, sourceId: selected.id, message: selected.addon.manifest.name });
