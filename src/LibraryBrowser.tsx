@@ -6,7 +6,7 @@ import { Busy, Card, Empty, Row, MediaDetailsContext } from './components';
 import { itemKey } from './types';
 import type { Connection, Library, MediaItem, Starred } from './types';
 import {invalidateHomePreview} from './home-library';
-import { librarySources, unifiedShelves } from './library-browser';
+import { librarySources, searchShelves, unifiedShelves } from './library-browser';
 import { episodeSeasons, episodesForSeason } from './episodes';
 import type { CatalogResult, LibraryMode, LibraryShelf } from './library-browser';
 type Props = {connections:Connection[];library:Library;onOpen:(i:MediaItem)=>void;onBrowseSeries?:(i:MediaItem)=>void;onFavorite:(i:MediaItem)=>void;onStar:(s:Starred)=>void;onConnect:()=>void;query:string};
@@ -78,19 +78,34 @@ export default function LibraryBrowser({mode,selectedConnection,initialParent,in
     for(const c of available) void unifiedShelves(c,mode,<T,>(path:string,signal:AbortSignal)=>api<T>(path,undefined,undefined,signal),controller.signal,force).then(rows=>{if(!controller.signal.aborted){if(force)invalidateHomePreview(c.id);setShelves(s=>({...s,[c.id]:rows}));}}).catch(e=>{if(!controller.signal.aborted)setErrors(s=>({...s,[c.id]:errorMessage(e)}));}).finally(()=>{if(!controller.signal.aborted)setPending(p=>p.filter(id=>id!==c.id));});
     return()=>controller.abort();
   },[mode,sources,filterId,refresh]);
+  // Typing in the search box searches the addon catalogs themselves, not just the rows already loaded.
+  const [found,setFound]=useState<Record<string,LibraryShelf[]>>({}),[searching,setSearching]=useState<string[]>([]),[searchErrors,setSearchErrors]=useState<Record<string,string>>({});
+  const searchQuery=query.trim();
+  useEffect(()=>{
+    setFound({});setSearchErrors({});
+    if(mode==='catalog'||!searchQuery){setSearching([]);return;}
+    const controller=new AbortController(), available=sources.filter(c=>!filterId||c.id===filterId);
+    setSearching(available.map(c=>c.id));
+    for(const c of available) void searchShelves(c,mode,searchQuery,<T,>(path:string,signal:AbortSignal)=>api<T>(path,undefined,undefined,signal),controller.signal)
+      .then(rows=>{if(!controller.signal.aborted)setFound(s=>({...s,[c.id]:rows}));})
+      .catch(e=>{if(!controller.signal.aborted)setSearchErrors(s=>({...s,[c.id]:errorMessage(e)}));})
+      .finally(()=>{if(!controller.signal.aborted)setSearching(p=>p.filter(id=>id!==c.id));});
+    return()=>controller.abort();
+  },[mode,sources,filterId,searchQuery]);
   if(mode==='catalog'&&selectedConnection) return <section className="page-section library-page"><SourceBrowser key={`${selectedConnection.id}:${initialParent?.id||''}:${initialKind}`} connection={selectedConnection} initialParent={initialParent} initialKind={initialKind} initialCategory={initialCategory} props={props}/></section>;
   if(detail) return <section className="page-section library-page"><SourceBrowser key={detail.id} connection={detail.connection} initialParent={detail.parent} initialKind={detail.kind} initialCategory={detail.category} props={props} onBack={()=>setDetail(null)}/></section>;
   const allShelves=sources.flatMap(c=>shelves[c.id]||[]);
   const matches=(i:MediaItem)=>!query||`${i.title} ${i.subtitle||''}`.toLowerCase().includes(query.toLowerCase());
-  const visible=allShelves.map(s=>({...s,items:s.items.filter(matches)})).filter(s=>s.items.length);
+  const visible=searchQuery?sources.flatMap(c=>found[c.id]||[]):allShelves.map(s=>({...s,items:s.items.filter(matches)})).filter(s=>s.items.length);
+  const waiting=searchQuery?searching:pending, problems=searchQuery?searchErrors:errors;
   return <section className="page-section library-page"><div className="library-layout">
     <aside className="library-sidebar" aria-label="Library sources"><div className="sidebar-label">Your sources</div><button className={`sidebar-link ${!filterId?'selected':''}`} onClick={()=>setFilterId('')}>All connections</button>{sources.map(c=><button className={`sidebar-link ${filterId===c.id?'selected':''}`} key={c.id} onClick={()=>setFilterId(c.id)}><Folder size={18}/> {c.name}</button>)}</aside>
     <div className="library-main"><div className="library-heading"><div><span className="eyebrow">YOUR COLLECTION, TOGETHER</span><h1>{mode==='series'?'TV shows':'Movies'}</h1><p>Browse your collection by connection.</p></div><RefreshButton label="Refresh all libraries" onRefresh={()=>setRefresh(n=>n+1)}/></div>
       <SearchBox query={draft} onChange={setDraft}/>
-      {sources.map(c=>errors[c.id]&&<div className="home-source-status" role="status" key={c.id}><div><strong>{c.name}</strong><p>{errors[c.id]}</p></div></div>)}
-      {visible.map(s=><Row key={s.id} title={s.title} items={s.items} onOpen={props.onOpen} onFavorite={props.onFavorite} isSaved={i=>saved(props.library,i)} progress={i=>progress(props.library,i)} more={()=>setDetail(s)}/>)}
-      {pending.length>0&&<Busy label="Loading connected libraries…"/>}
-      {!pending.length&&!visible.length&&<Empty title={query?'No matching titles':'No titles available'} action={<button className="button ghost" onClick={props.onConnect}>Connections<ArrowRight size={16}/></button>}>{query?'Search within a source to search its complete library.':'Choose a connection or library to browse.'}</Empty>}
+      {sources.map(c=>problems[c.id]&&<div className="home-source-status" role="status" key={c.id}><div><strong>{c.name}</strong><p>{problems[c.id]}</p></div></div>)}
+      {visible.map(s=><Row key={s.id} title={s.title} items={s.items} onOpen={props.onOpen} onFavorite={props.onFavorite} isSaved={i=>saved(props.library,i)} progress={i=>progress(props.library,i)} more={searchQuery?undefined:()=>setDetail(s)}/>)}
+      {waiting.length>0&&<Busy label={searchQuery?`Searching ${mode==='series'?'series':'movies'} for “${searchQuery}”…`:'Loading connected libraries…'}/>}
+      {!waiting.length&&!visible.length&&<Empty title={searchQuery?`No ${mode==='series'?'series':'movies'} found for “${searchQuery}”`:'No titles available'} action={searchQuery?undefined:<button className="button ghost" onClick={props.onConnect}>Connections<ArrowRight size={16}/></button>}>{searchQuery?'Try another spelling, or enable an addon with search in Connections.':'Choose a connection or library to browse.'}</Empty>}
     </div>
   </div></section>;
 }
