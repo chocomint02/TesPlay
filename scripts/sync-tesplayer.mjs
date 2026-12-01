@@ -29,6 +29,7 @@ const metadata = new Set([
   ),
 ]);
 const digest = (value) => createHash("sha256").update(value).digest("hex");
+const lfOnly = (bytes) => Buffer.from(bytes.toString("latin1").replace(/\r\n/gu, "\n"), "latin1");
 
 function imported(path) {
   if (
@@ -90,9 +91,13 @@ function check() {
     if (!imported(path) || !/^[a-f0-9]{64}$/u.test(manifest.files[path]))
       throw new Error(`Invalid provenance entry: ${path}`);
     const target = join(bundleRoot, path);
+    // Git on Windows can check text files out with CRLF line endings. Accept
+    // exactly the pinned bytes, or those bytes with only LF converted to CRLF.
     if (
       !lstatSync(target).isFile() ||
-      digest(readFileSync(target)) !== manifest.files[path]
+      ![readFileSync(target), lfOnly(readFileSync(target))].some(
+        (bytes) => digest(bytes) === manifest.files[path],
+      )
     )
       throw new Error(
         `TesPlayer bundle differs from its pinned revision: ${path}`,
