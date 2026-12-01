@@ -27,8 +27,8 @@ export async function unifiedShelves(c:Connection,mode:LibraryMode,request:Reque
 export async function searchShelves(c:Connection,mode:LibraryMode,query:string,request:Request,signal:AbortSignal):Promise<LibraryShelf[]> {
   const kind=mode==='series'?'series':'movie';
   if(c.type!=='stremio'||c.access&&!c.access.kinds.includes(kind)) return [];
-  const { catalogs } = await request<{catalogs:{id:string;name:string;type:string}[]}>(`/stremio/${c.id}/catalogs?${new URLSearchParams({kind,search:'1'})}`, signal);
-  const results = await Promise.allSettled(catalogs.filter(entry=>entry.type===kind).slice(0, 12).map(async entry => {
+  const { catalogs } = await request<{catalogs:{id:string;name:string;type:string;kind?:string}[]}>(`/stremio/${c.id}/catalogs?${new URLSearchParams({kind,search:'1'})}`, signal);
+  const results = await Promise.allSettled(catalogs.filter(entry=>(entry.kind||entry.type)===kind).slice(0, 12).map(async entry => {
     const result = await request<CatalogResult>(`/catalog?${new URLSearchParams({connectionId:c.id,kind,category:entry.id,q:query,limit:'40'})}`,signal);
     return {id:`${c.id}:search:${entry.id}`,title:entry.name,connection:c,items:result.items,kind,category:entry.id} as LibraryShelf;
   }));
