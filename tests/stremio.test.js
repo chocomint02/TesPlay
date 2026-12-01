@@ -127,6 +127,20 @@ test('anime-typed catalogs show as series rows and their titles open, list episo
   assert.ok(f.state.requests.some(url=>url.includes('anime.example')&&url.includes('/stream/movie/mal%3A2.json')));
 });
 
+test('titles still open when the metadata addon answers with another ID or fails',async t=>{
+  const f=await fixture(t),c=await f.connect();
+  await f.request('/stremio/addon',{connectionId:c.id,url:animeUrl});
+  const anime=(await f.request(`/stremio/${c.id}/catalogs`)).data.catalogs.find(row=>row.type==='anime');
+  const items=(await f.request('/catalog'+query(c,'',{category:anime.id,kind:'anime'}))).data.items;
+  f.state.animeMeta='canonical';
+  const show=await f.request('/episodes'+query(c,items[0].id));assert.equal(show.status,200);assert.equal(show.data.items[0].seriesId,items[0].id);
+  f.state.animeMeta='broken';
+  const film=await f.request('/episodes'+query(c,items[1].id));assert.equal(film.status,200);
+  assert.equal(film.data.items[0].title,'Sample anime film');assert.equal(film.data.items[0].type,'movie');
+  assert.equal((await f.request('/playback/options'+query(c,film.data.items[0].id))).data.sources.length,1);
+  assert.equal((await f.request('/episodes'+query(c,stremioIdentity('anime','mal:404')))).status,404);
+});
+
 test('sources resolve to authenticated TesPlayer media, reject torrents, renew and invalidate when addons change',async t=>{
   const f=await fixture(t),c=await f.connect(),id=stremioIdentity('movie','ttmovie');
   const options=await f.request('/playback/options'+query(c,id));assert.equal(options.data.sources.length,3);assert.equal(options.data.sources[0].unavailable,true);

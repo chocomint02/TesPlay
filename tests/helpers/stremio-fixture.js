@@ -39,7 +39,11 @@ export function stremioProviderFixture(){
     if(url.hostname==='anime.example'){
       if(url.pathname.endsWith('manifest.json'))return structuredClone(animeManifest);
       if(url.pathname.includes('/catalog/'))return {metas:[structuredClone(animeSeries),structuredClone(animeFilm),{id:'mal:3',type:'channel',name:'Not a title'}]};
-      if(url.pathname.includes('/meta/'))return {meta:structuredClone(url.pathname.includes('mal%3A1')?animeSeries:animeFilm)};
+      if(url.pathname.includes('/meta/')){
+        if(state.animeMeta==='broken')throw new Error('Fixture metadata unavailable');
+        const meta=structuredClone(url.pathname.includes('mal%3A1')?animeSeries:animeFilm);
+        return {meta:state.animeMeta==='canonical'?{...meta,id:'kitsu:99',type:'series'}:meta};
+      }
       if(url.pathname.includes('/stream/'))return {streams:[{name:'Anime direct',url:sampleUrl}]};
     }
     if(url.pathname.endsWith('manifest.json'))return structuredClone(url.hostname==='v3-cinemeta.strem.io'?catalogManifest:streamManifest);

@@ -126,6 +126,8 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
   const remoteRequest = dependencies.requestRemote || requestRemote;
   const now = dependencies.now || Date.now;
   const links = new Map(), cache = new Map();
+  // Catalog entries seen recently, so a title whose metadata addon is missing or failing can still open.
+  const listed = new Map();
   const preferredGroups = new Map();
   const fileHashes = new Map();
   const route = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -325,15 +327,28 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
   }
   async function metadata(c, type, id) {
     return cached(`${fingerprint(c)}:meta:${type}:${id}`, async () => {
-      const addons = supporting(c, 'meta', type, id);
       const signal = AbortSignal.timeout(10000);
-      const results = await pool(addons, async ({ addon, type: asked }) => {
+      const ask = strict => async ({ addon, type: asked }) => {
         const data = await fetchAddon(resourceUrl(addon, 'meta', asked, id), { signal });
-        if (data.meta?.id !== id || !validType(data.meta.type) || standardType(type) && data.meta.type !== type) throw providerError('Title details unavailable.');
-        return data.meta;
-      });
-      const result = results.find(r => r.value);
+        const meta = data.meta;
+        // An addon that claims this ID prefix may answer with its own canonical ID or type (AIOMetadata does); the request already names the title.
+        if (!meta || typeof meta !== 'object' || !text(meta.name) || strict && meta.id !== id) throw providerError('Title details unavailable.');
+        return { ...meta, id, type: validType(meta.type) ? meta.type : type };
+      };
+      const addons = supporting(c, 'meta', type, id);
+      let result = (await pool(addons, ask(false))).find(r => r.value);
+      // Some addons list incomplete idPrefixes; ask the others too, but only trust an answer for this exact ID.
+      if (!result) {
+        const tried = new Set(addons.map(a => a.addon.key));
+        const others = list(c.config.addons).filter(a => a.enabled && !tried.has(a.key)).flatMap(addon => {
+          const match = typeCandidates(type, false).find(t => stremioSupports({ ...addon, manifest: { ...addon.manifest, idPrefixes: undefined, resources: addon.manifest.resources.map(r => typeof r === 'string' ? r : { ...r, idPrefixes: undefined }) } }, 'meta', t, id));
+          return match ? [{ addon, type: match }] : [];
+        });
+        result = (await pool(others, ask(true))).find(r => r.value);
+      }
       if (result) return result.value;
+      const fallback = listed.get(`${c.id}:${id}`);
+      if (fallback) return fallback;
       throw providerError('No enabled addon could find details for this title. Enable its metadata addon in Stremio settings.', 404);
     }, 300);
   }
@@ -342,8 +357,9 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
     if (id.type === 'movie') return [];
     const meta = await metadata(c, id.type, id.metaId);
     const videos = list(meta.videos).slice(0, 5000).filter(v => v && validId(v.id));
-    // An anime film is often listed as "anime" with no episodes: offer the title itself as the one thing to play.
-    if (!videos.length && id.type !== 'series') return [mediaItem(req, c, meta, null, id.type, true)];
+    // An anime film is often listed as "anime" with no episodes, and a title may only be known from its catalog entry:
+    // offer the title itself as the one thing to play.
+    if (!videos.length) return [mediaItem(req, c, meta, null, id.type, true)];
     return videos.map(v => mediaItem(req, c, meta, v, id.type)).sort((a, b) => a.seasonNumber - b.seasonNumber || (a.episodeNumber ?? 0) - (b.episodeNumber ?? 0));
   }
   app.get('/api/stremio/:id/catalogs', route(async (req, res) => {
@@ -377,6 +393,10 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
       if (page > 1 && !entry.catalog.extra.some(e => e.name === 'skip')) return { items: [], hasMore: false };
       const data = await cached(`${fingerprint(c)}:catalog:${entry.id}:${JSON.stringify(extra)}`, () => fetchAddon(resourceUrl(entry.addon, 'catalog', entry.type, entry.catalog.id, extra), { signal }), 120, req.query.refresh === '1');
       const metas = list(data.metas).filter(m => m && validId(m.id) && (m.type === entry.type || standardType(m.type) && !standardType(entry.type)));
+      for (const m of metas.slice(0, limit)) {
+        if (listed.size >= 5000) listed.delete(listed.keys().next().value);
+        listed.set(`${c.id}:${m.id}`, { id: m.id, type: m.type, name: m.name, poster: m.poster, background: m.background, description: m.description, releaseInfo: m.releaseInfo, runtime: m.runtime, ...(Array.isArray(m.videos) ? { videos: m.videos } : {}) });
+      }
       return { items: metas.slice(0, limit).map(m => mediaItem(req, c, m, null, entry.type)), hasMore: metas.length >= limit && entry.catalog.extra.some(e => e.name === 'skip') };
     });
     if (results.length && results.every(r => r.failed)) throw providerError('Your Stremio catalogs could not load. Check the enabled addons.', 502);
@@ -410,7 +430,7 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
     const id = identity(req.query.itemId); allowed(req, c, id.type);
     const [result, meta] = await Promise.all([streams(req, c, req.query.itemId), metadata(c, id.type, id.metaId).catch(() => null)]);
     const video = meta && id.type !== 'movie' ? list(meta.videos).find(v => v?.id === id.videoId) : null;
-    const single = Boolean(meta && !video && id.type !== 'movie' && id.type !== 'series' && id.videoId === id.metaId);
+    const single = Boolean(meta && !video && id.type !== 'movie' && id.videoId === id.metaId);
     res.json({ ...(meta && (id.type === 'movie' || video || single) ? { item: mediaItem(req, c, meta, video, id.type, single) } : {}), audio: [], subtitles: [], qualities: [], sources: result.values.map(s => ({ id: s.id, label: s.label, description: s.description, addon: s.addon.manifest.name, unavailable: Boolean(s.reason), unavailableReason: s.reason })),
       note: result.partial ? 'Some addons could not respond. You can use another source or try again.' : !result.hasAddons ? 'Enable a stream addon, or paste a configured addon link in Connections.' : !result.values.length ? 'Your enabled addons found no sources for this title.' : '' });
   }));
