@@ -89,7 +89,7 @@ export type Playback = {
   audioUrl?: string;
   isLive?: boolean;
   message?: string;
-  subtitles?: { id?: string; url: string; label: string; language?: string }[];
+  subtitles?: { id?: string; url: string; label: string; language?: string; match?: 'file' | 'release' | 'similar' }[];
   audioTracks?: PlaybackChoice[];
   selectedAudioTrackId?: string;
   resumeSeconds?: number;

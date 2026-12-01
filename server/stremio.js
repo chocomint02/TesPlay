@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { rateLimit } from 'express-rate-limit';
 import { remoteData, requestRemote, validateRemoteUrl, providerError } from './media.js';
 import { plainText } from './text.js';
+import { MATCH_LABELS, rankSubtitles, releaseInfo, remoteFileHash, streamReleaseName } from './subtitle-match.js';
 
 const CINEMETA = 'https://v3-cinemeta.strem.io/manifest.json';
 const MAX_ADDONS = 32;
@@ -65,7 +66,8 @@ export function labelSubtitles(tracks) {
   return tracks.map((track, index) => {
     const name = names[index], count = (seen.get(name) || 0) + 1;
     seen.set(name, count);
-    return { ...track, label: totals.get(name) > 1 ? `${name} ${count}` : name };
+    const label = totals.get(name) > 1 ? `${name} ${count}` : name;
+    return { ...track, label: track.match && MATCH_LABELS[track.match] ? `${label} · ${MATCH_LABELS[track.match]}` : label };
   });
 }
 
@@ -120,6 +122,7 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
   const now = dependencies.now || Date.now;
   const links = new Map(), cache = new Map();
   const preferredGroups = new Map();
+  const fileHashes = new Map();
   const route = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
   const manage = (req, res, next) => ctx.requireConnectionManager ? ctx.requireConnectionManager(req, res, next) :
     req.session?.scope !== 'remote' && (req.user?.role === 'owner' || req.user?.canManageConnections) ? next() : next(providerError('This account cannot manage connections.', 403));
@@ -417,10 +420,24 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
     const extras = Object.fromEntries(['videoHash', 'videoSize', 'filename'].flatMap(key => {
       const value = stream.behaviorHints?.[key]; return ['string', 'number'].includes(typeof value) ? [[key, String(value).slice(0, 500)]] : [];
     }));
+    // Subtitle addons rank files timed for this exact file first when they get its OpenSubtitles hash.
+    if (!hls && !/^[0-9a-f]{16}$/i.test(extras.videoHash || '') && subtitleAddons.length) {
+      const cacheKey = hash(stream.url);
+      let file = fileHashes.get(cacheKey);
+      if (file === undefined) {
+        file = await remoteFileHash(remoteRequest, stream.url, headers);
+        if (fileHashes.size >= 500) fileHashes.delete(fileHashes.keys().next().value);
+        fileHashes.set(cacheKey, file);
+      }
+      if (file) Object.assign(extras, { videoHash: file.hash, videoSize: String(file.size) });
+    }
+    const releaseName = streamReleaseName(stream);
+    if (!extras.filename && releaseName) extras.filename = releaseName.slice(0, 500);
+    const video = { hash: extras.videoHash || null, release: releaseName ? releaseInfo(releaseName) : null };
     const subtitleSignal = AbortSignal.timeout(5000);
     const subtitleResults = await pool(subtitleAddons, async addon => list((await fetchAddon(resourceUrl(addon, 'subtitles', id.type, id.videoId, extras), { signal: subtitleSignal })).subtitles));
     const seenSubtitles = new Set();
-    const subtitles = labelSubtitles([...list(stream.subtitles), ...subtitleResults.flatMap(r => r.value || [])].slice(0, 100).flatMap(s => {
+    const subtitles = labelSubtitles(rankSubtitles([...list(stream.subtitles), ...subtitleResults.flatMap(r => r.value || [])].slice(0, 100).filter(s => s && typeof s === 'object'), video).flatMap(s => {
       try {
         if (typeof s.url !== 'string') return [];
         // OpenSubtitles v3 and similar addons serve SRT from extensionless paths; reject only other explicit formats.
@@ -430,7 +447,7 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
         // Addons can repeat a file; duplicate track IDs would make the entries indistinguishable in the player.
         if (seenSubtitles.has(trackId)) return [];
         seenSubtitles.add(trackId);
-        return [{ id: trackId, language: text(s.lang, 20), url: ctx.media.register(req, c, { url: target, kind: 'subtitle', language: text(s.lang, 20), access: { type: id.type, contentKind: id.type } }) }];
+        return [{ id: trackId, language: text(s.lang, 20), ...(s.match ? { match: s.match } : {}), url: ctx.media.register(req, c, { url: target, kind: 'subtitle', language: text(s.lang, 20), access: { type: id.type, contentKind: id.type } }) }];
       } catch { return []; }
     }));
     res.json({ provider: 'stremio', url, type: hls ? 'hls' : 'video', streamKind: 'direct-file', subtitles, sourceId: selected.id, message: selected.addon.manifest.name });
