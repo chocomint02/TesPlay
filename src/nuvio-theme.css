@@ -82,3 +82,7 @@ body { background: var(--bg) !important; }
 .stremio-sources-dialog .stremio-source-description { color: var(--secondary); font-size: 13px; line-height: 1.5; white-space: pre-line; }
 .stremio-sources-dialog .stremio-source.unavailable { opacity: .5; cursor: default; }
 .stremio-sources-dialog .button.primary.full { min-height: 52px; border-radius: 999px; font-size: 15px; font-weight: 600; }
+/* Rows scroll inside a clipping box: leave room for the hover lift, focus outline and the first card's edge. */
+.media-rail { padding: 10px 8px 16px; margin: -10px -8px 0; scroll-padding-inline: 8px; }
+.row-actions .rail-next[hidden] { display: none; }
+.row-actions .rail-next:disabled { opacity: .35; cursor: default; }

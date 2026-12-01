@@ -1,7 +1,7 @@
 import './home.css';
 import { RefreshButton } from "./components";
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Play, Info, Check, Plus, ArrowUpRight, Cable, SlidersHorizontal, Film } from 'lucide-react';
+import { Play, Info, Check, Plus, ArrowUpRight, Cable, SlidersHorizontal, Film, ChevronLeft, ChevronRight } from 'lucide-react';
 import { api } from './api';
 import { Busy, Card, Empty, Row } from './components';
 import { arrangeRows, useAppearance } from './appearance';
@@ -44,6 +44,7 @@ export default function Home({ cacheIdentity, connections, library, signedIn, qu
   const [results, setResults] = useState<Record<string, HomeResult>>({});
   const [pending, setPending] = useState<string[]>([]), [refresh, setRefresh] = useState(0), [heroIndex, setHeroIndex] = useState(0), [heroPaused,setHeroPaused]=useState(false);
   const lastRefresh=useRef(refresh);
+  const swipe = useRef<{ x: number; y: number } | null>(null);
   const connected = signedIn && connections.length > 0;
   // Which catalogs load depends on order, visibility and hero picks; renaming a row does not reload it.
   const selection = useMemo(() => JSON.stringify([appearance.rows.map(row => [row.key, !!row.hidden]), appearance.heroSources]), [appearance.rows, appearance.heroSources]);
@@ -80,7 +81,7 @@ export default function Home({ cacheIdentity, connections, library, signedIn, qu
     const sources = appearance.heroSources.length ? allShelves.filter(shelf => appearance.heroSources.includes(shelf.id)) : shelves;
     return homeFeatures(sources, { series: true, limit: 8 });
   }, [connected, appearance.showHero, appearance.heroSources, allShelves, shelves]);
-  useEffect(()=>{if(featured.length<2||heroPaused||query||window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;const timer=window.setInterval(()=>{if(document.visibilityState==='visible')setHeroIndex(index=>(index+1)%featured.length);},8000);return()=>window.clearInterval(timer);},[featured.length,heroPaused,query]);
+  useEffect(()=>{if(featured.length<2||heroPaused||query||window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;const timer=window.setInterval(()=>{if(document.visibilityState==='visible')setHeroIndex(index=>(index+1)%featured.length);},8000);return()=>window.clearInterval(timer);},[featured.length,heroPaused,query,heroIndex]);
   const hero = featured[heroIndex % Math.max(1, featured.length)];
   const favorites = new Set([...library.favorites,...(library.queue||[])].map(itemKey));
   const progress = new Map(library.progress.map(p => [itemKey(p.item), p.duration ? p.seconds / p.duration * 100 : 0]));
@@ -89,6 +90,7 @@ export default function Home({ cacheIdentity, connections, library, signedIn, qu
   const searchItems = [...new Map([...(connected ? allShelves.flatMap(s => s.items) : []), ...library.favorites, ...library.progress.map(p => p.item)].map(i => [itemKey(i), i])).values()]
     .filter(i => `${i.title} ${i.categoryLabel || ''} ${i.source} ${i.subtitle || ''}`.toLowerCase().includes(query.toLowerCase()));
   const currentHeroIndex = featured.length ? heroIndex % featured.length : 0;
+  const stepHero = (direction: 1 | -1) => setHeroIndex((currentHeroIndex + direction + featured.length) % Math.max(1, featured.length));
   const saved = (i: MediaItem) => favorites.has(itemKey(i)), progressOf = (i: MediaItem) => progress.get(itemKey(i));
   if (signedIn && (!connectionsReady || (connectionsError && !connections.length))) return <section className="page-section home-loading">
     <h1>Home</h1>
@@ -102,6 +104,9 @@ export default function Home({ cacheIdentity, connections, library, signedIn, qu
   const heroSaved = hero && saved(hero);
   return <div className={`nuvio-home ${hero ? 'with-hero' : ''}`}>
     {hero ? <section className="hero" aria-label="Featured"
+      onTouchStart={e => { swipe.current = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null; }}
+      onTouchEnd={e => { const start = swipe.current, touch = e.changedTouches[0]; swipe.current = null; if (!start || !touch || featured.length < 2) return;
+        const dx = touch.clientX - start.x, dy = touch.clientY - start.y; if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) stepHero(dx < 0 ? 1 : -1); }}
       onPointerEnter={() => setHeroPaused(true)} onPointerLeave={() => setHeroPaused(false)}
       onFocusCapture={() => setHeroPaused(true)} onBlurCapture={e => { if (!e.currentTarget.contains(e.relatedTarget)) setHeroPaused(false); }}>
       <div className="hero-art" key={itemKey(hero)} style={{ backgroundImage: hero.backdrop || hero.poster ? `url(${hero.backdrop || hero.poster})` : undefined }} />
@@ -121,6 +126,10 @@ export default function Home({ cacheIdentity, connections, library, signedIn, qu
           <button className="icon-button hero-save" onClick={() => onFavorite(hero)} aria-label={heroSaved ? 'Remove from My list' : 'Add to My list'} title={heroSaved ? 'In My list' : 'Add to My list'}>{heroSaved ? <Check size={20} /> : <Plus size={20} />}</button>
         </div>
       </div>
+      {featured.length > 1 && <>
+        <button type="button" className="hero-arrow prev" aria-label="Previous featured title" onClick={() => stepHero(-1)}><ChevronLeft size={26} /></button>
+        <button type="button" className="hero-arrow next" aria-label="Next featured title" onClick={() => stepHero(1)}><ChevronRight size={26} /></button>
+      </>}
       {featured.length > 1 && <div className="hero-pages" role="group" aria-label="Featured titles">{featured.map((item, index) => <button key={itemKey(item)} className={currentHeroIndex === index ? 'selected' : ''} aria-label={`Feature ${item.title}`} aria-pressed={currentHeroIndex === index} onClick={() => setHeroIndex(index)}><span /></button>)}</div>}
     </section> : (!connected || pending.length > 0 && !allShelves.length) && <section className="page-section home-loading">
       <h1>{connections.length ? 'Home' : 'Your addons. One screen.'}</h1>
