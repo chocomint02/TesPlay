@@ -1,5 +1,5 @@
 /* Dropdown replacement: a large row that opens a sheet of choice cards. */
-.choice-trigger { display: flex; align-items: center; gap: 12px; min-width: min(260px, 100%); max-width: 100%; min-height: 52px; padding: 10px 14px 10px 16px; color: var(--text); font: inherit; text-align: left; background: var(--raised); border: 1px solid var(--line); border-radius: 14px; cursor: pointer; transition: border-color 140ms var(--ease), background-color 140ms var(--ease); }
+.choice-trigger { line-height: 1.4; display: flex; align-items: center; gap: 12px; min-width: min(260px, 100%); max-width: 100%; min-height: 52px; padding: 10px 14px 10px 16px; color: var(--text); font: inherit; text-align: left; background: var(--raised); border: 1px solid var(--line); border-radius: 14px; cursor: pointer; transition: border-color 140ms var(--ease), background-color 140ms var(--ease); }
 .choice-trigger:hover:not(:disabled) { border-color: #ffffff38; }
 .choice-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .choice-trigger:disabled { opacity: .5; cursor: default; }
@@ -13,8 +13,8 @@
 .choice-sheet .modal-content { display: flex; flex-direction: column; max-height: inherit; padding: 24px; }
 .choice-sheet .modal-head { flex: none; margin-bottom: 16px; }
 .choice-sheet .modal-head h2 { font-size: 22px; font-weight: 700; }
-.choice-cards { display: grid; gap: 10px; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 2px; }
-.choice-cards button { display: flex; align-items: center; gap: 16px; min-height: 64px; padding: 16px 18px; color: var(--text); font: inherit; text-align: left; background: var(--raised); border: 2px solid transparent; border-radius: 16px; cursor: pointer; transition: border-color 140ms var(--ease), background-color 140ms var(--ease); }
+.choice-cards { display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 2px; }
+.choice-cards button { flex: none; height: auto; line-height: 1.4; display: flex; align-items: center; gap: 16px; min-height: 64px; padding: 16px 18px; color: var(--text); font: inherit; text-align: left; background: var(--raised); border: 2px solid transparent; border-radius: 16px; cursor: pointer; transition: border-color 140ms var(--ease), background-color 140ms var(--ease); }
 .choice-cards button:hover { background: color-mix(in srgb, var(--text) 8%, var(--raised)); }
 .choice-cards button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .choice-cards button[aria-checked=true] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--raised)); }
