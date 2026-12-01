@@ -2,17 +2,22 @@ import { GlassScene } from './glass-scene';
 import type { GlassPatch } from './glass-scene';
 import { glassFragment, glassVertex } from './glass-shaders';
 
-const colors = ['#ffffff', '#ffb084'] as const;
+const idle = '#ffffff';
+/** The selected destination follows the profile's accent colour. */
+const activeColor = () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#ffb084';
 type IconCache = Map<string, HTMLImageElement>;
 
-function loadIcons(root: HTMLElement, cache: IconCache) {
-  return Promise.all([...root.querySelectorAll<SVGSVGElement>('button svg')].flatMap(svg => colors.map(color => new Promise<void>(resolve => {
+function loadIcon(svg: SVGSVGElement, color: string, cache: IconCache) {
+  return new Promise<void>(resolve => {
     const clone = svg.cloneNode(true) as SVGSVGElement;
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg'); clone.setAttribute('width', '48'); clone.setAttribute('height', '48');
     clone.removeAttribute('class'); clone.setAttribute('style', `color:${color};fill:none;stroke:${color}`);
     const image = new Image(); image.onload = () => { cache.set(svg.outerHTML + color, image); resolve(); }; image.onerror = () => resolve();
     image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(clone));
-  }))));
+  });
+}
+function loadIcons(root: HTMLElement, cache: IconCache) {
+  return Promise.all([...root.querySelectorAll<SVGSVGElement>('button svg')].flatMap(svg => [idle, activeColor()].map(color => loadIcon(svg, color, cache))));
 }
 
 class GlassSurface {
@@ -71,7 +76,8 @@ class GlassSurface {
     this.root.querySelectorAll<HTMLButtonElement>('button').forEach(button => {
       const svg = button.querySelector('svg'); if (!svg || button.closest('[inert]') || getComputedStyle(button).visibility === 'hidden') return;
       const active = button.dataset.glassPreview !== undefined ? button.dataset.glassPreview === 'true' : button.dataset.navigationKey === this.root.dataset.glassCurrent;
-      const color = active ? colors[1] : colors[0], icon = this.icons.get(svg.outerHTML + color), r = svg.getBoundingClientRect();
+      const color = active ? activeColor() : idle, icon = this.icons.get(svg.outerHTML + color), r = svg.getBoundingClientRect();
+      if (!icon) void loadIcon(svg, color, this.icons);
       if (icon) ctx.drawImage(icon, r.left - rect.left, r.top - rect.top, r.width, r.height);
       const label = button.querySelector<HTMLElement>('.navigation-label');
       if (label) {

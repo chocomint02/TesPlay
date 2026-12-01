@@ -17,7 +17,7 @@ test('Stremio Home loads one shelf per allowed addon catalog and reports failed 
     if (p.get('category') === 'broken') throw Error('Addon offline');
     return { items: [item('film', 'movie', c.id)] };
   }, new AbortController().signal);
-  assert.deepEqual(result.shelves.map(s => [s.id, s.title, s.kind, s.category]), [['addons:top', 'Popular', 'movie', 'top']]);
+  assert.deepEqual(result.shelves.map(s => [s.id, s.title, s.kind, s.category]), [['addons:movie:top', 'Popular', 'movie', 'top']]);
   assert.deepEqual(result.issues, ['Broken: Addon offline']);
   assert.equal(requests.some(path => path.includes('category=shows')), false);
 });
@@ -66,4 +66,33 @@ test('Home preview survives a reload, isolates identities and invalidates change
   writeHomePreview('owner:profile', c, { shelves: [], issues: ['524'] }, storage);
   assert.deepEqual(readHomePreview('owner:profile', c, storage), result);
   values.set('tesplay:home:v1:owner:profile', 'invalid JSON'); assert.equal(readHomePreview('owner:profile', c, storage), undefined);
+});
+test('Home loads the catalogs a profile chose, keyed by connection, type and catalog', async () => {
+  const c = connection('stremio', 'addons'), requested = [];
+  const entries = [{ id: 'top', name: 'Popular', type: 'movie' }, { id: 'top', name: 'Popular', type: 'series' }, { id: 'new', name: 'New', type: 'movie' }];
+  const result = await loadHomeConnection(c, async path => {
+    if (path.endsWith('/catalogs')) return { items: [], catalogs: entries };
+    const p = new URL(path, 'https://tesplay.test').searchParams; requested.push(`${p.get('kind')}:${p.get('category')}`);
+    return { items: [item(p.get('category'), p.get('kind'), c.id)] };
+  }, new AbortController().signal, false, list => [...list].reverse().filter(entry => entry.key !== 'addons:movie:top'));
+  assert.deepEqual(result.shelves.map(s => s.id), ['addons:movie:new', 'addons:series:top']);
+  assert.deepEqual(requested.sort(), ['movie:new', 'series:top']);
+});
+test('Home preview is kept separately for each row selection', () => {
+  const values = new Map(), storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  const c = connection('stremio'), result = { shelves: [{ id: 'stremio:movie:top', title: 'Top', connectionId: 'stremio', items: [item('a')] }], issues: [] };
+  writeHomePreview('owner', c, result, storage, 'rows-a');
+  assert.equal(readHomePreview('owner', c, storage, 'rows-a').shelves.length, 1);
+  assert.equal(readHomePreview('owner', c, storage, 'rows-b'), undefined);
+});
+test('featured titles can include series when the hero asks for them', () => {
+  const shelves = [{ connectionId: 'a', items: [item('show', 'series', 'a'), item('film', 'movie', 'a'), item('folder', 'folder', 'a')] }];
+  assert.deepEqual(homeFeatures(shelves).map(i => i.id), ['film']);
+  assert.deepEqual(homeFeatures(shelves, { series: true }).map(i => i.id).sort(), ['film', 'show']);
+});
+test('profile row settings order, hide and rename rows while new rows keep addon order', async () => {
+  const { arrangeRows } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+  const rows = ['a', 'b', 'c', 'd'].map(key => ({ key, title: key.toUpperCase() }));
+  assert.deepEqual(arrangeRows(rows, [{ key: 'c' }, { key: 'a', title: 'First' }, { key: 'b', hidden: true }]).map(r => [r.key, r.title]), [['c', 'C'], ['a', 'First'], ['d', 'D']]);
+  assert.deepEqual(arrangeRows(rows, []).map(r => r.key), ['a', 'b', 'c', 'd']);
 });

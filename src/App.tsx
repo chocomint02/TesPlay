@@ -31,6 +31,7 @@ import type {
 } from "./types";
 import useProfileLibrary from "./useProfileLibrary";
 import useAccountPreferences from "./useAccountPreferences";
+import { AppearanceContext, useProfileAppearance } from "./appearance";
 import type { LibraryIdentity } from "./profile-library";
 import { episodesPath, type EpisodeCatalog } from "./episodes";
 import { itemKey } from "./types";
@@ -142,6 +143,7 @@ export default function App() {
     (p) => p.id === auth.activeProfileId,
   );
   const showToast = useCallback((text: string) => setToast(text), []);
+  const appearanceState = useProfileAppearance(auth?.user ? `${auth.user.id}:${auth.activeProfileId || ''}` : null);
   const onPreferencesError = useCallback((reason: unknown) => showToast(errorMessage(reason)), [showToast]);
   const { preferences, ready: preferencesReady, busy: preferencesBusy, reloadPreferences, updatePreferences } = useAccountPreferences({
     userId: auth?.user?.id,
@@ -550,9 +552,9 @@ export default function App() {
         }}
       />
     );
-  if(remoteMode)return <><Remote key={auth.activeProfileId} auth={auth} onAuth={setAuth} onExit={exitRemote} onSessionLost={reloadAuth} room={activeRemoteRoom} setRoom={setControllerRoom} connections={connections} library={rawLibrary} onOpen={open} onFavorite={favorite} onStar={star} onAddQueue={item=>updateQueue('add',item)} onClearQueue={()=>updateQueue('clear')} onRemoveQueue={item=>updateQueue('remove',item)} onReloadLibrary={loadLibrary}/>{stremioPicker}{toast&&<div className="toast" role="status">{toast}</div>}</>;
+  if(remoteMode)return <AppearanceContext.Provider value={appearanceState}><Remote key={auth.activeProfileId} auth={auth} onAuth={setAuth} onExit={exitRemote} onSessionLost={reloadAuth} room={activeRemoteRoom} setRoom={setControllerRoom} connections={connections} library={rawLibrary} onOpen={open} onFavorite={favorite} onStar={star} onAddQueue={item=>updateQueue('add',item)} onClearQueue={()=>updateQueue('clear')} onRemoveQueue={item=>updateQueue('remove',item)} onReloadLibrary={loadLibrary}/>{stremioPicker}{toast&&<div className="toast" role="status">{toast}</div>}</AppearanceContext.Provider>;
   return (
-    <MediaDetailsContext.Provider value={{onDetails:inspect,onPlay:open}}><div className="app-shell" data-navigation-overlay={view === "home" && !searchOpen && !controllerRoom}>
+    <AppearanceContext.Provider value={appearanceState}><MediaDetailsContext.Provider value={{onDetails:inspect,onPlay:open}}><div className="app-shell" data-navigation-overlay={view === "home" && !searchOpen && !controllerRoom}>
       {controllerRoom&&<div className="remote-casting-bar" role="status"><Smartphone size={16}/><span>Select a video to play on your paired screen</span><button className="text-button" onClick={()=>navigate('remote')}>Controls</button><button className="text-button" onClick={()=>setControllerRoom('')}>Disconnect</button></div>}
       <Navigation view={view} phone={phone} signedIn={signedIn} searchOpen={searchOpen} profileOpen={profileOpen} onNavigate={navigate}
         onSearch={()=>{setSearchOpen(value=>!value);if(searchOpen){setSearch('');setQuery('');}}}
@@ -585,7 +587,7 @@ export default function App() {
         {view === "home" && (
           <Suspense fallback={<Busy label="Loading your home…" />}>
             <Home cacheIdentity={`${auth.user.id}:${auth.activeProfileId}`} key={auth?.activeProfileId || "preview"} connections={connections} library={rawLibrary} signedIn={signedIn} query={query} connectionsReady={connectionsReady} connectionsError={connectionsError} onReloadConnections={reloadConnections} canManage={auth.user.canManageConnections ?? auth.user.role === "owner"}
-              onOpen={open} onFavorite={favorite} onDetails={inspect} onConnect={connect} onNavigate={navigate}
+              onOpen={open} onFavorite={favorite} onDetails={inspect} onConnect={connect} onNavigate={navigate} onArrange={()=>{const params=new URLSearchParams(location.search);params.set('section','appearance');history.replaceState(history.state,'',`${location.pathname}?${params}${location.hash}`);navigate('settings');}}
               onBrowse={(c, parent, nextKind, category) => { browse(c); if (parent) open(parent); else if (nextKind) setKind(nextKind); if(category)setBrowseCategory(category); }} />
           </Suspense>
         )}
@@ -837,6 +839,6 @@ export default function App() {
           </form>
         </Modal>
       )}
-    </div></MediaDetailsContext.Provider>
+    </div></MediaDetailsContext.Provider></AppearanceContext.Provider>
   );
 }

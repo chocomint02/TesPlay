@@ -137,6 +137,7 @@ export default function MediaDetails({ item, onClose, onPlay, onFavorite, saved 
 
   return <Modal title={item.title} onClose={onClose} wide className="media-details-modal" header={
     <header className="media-details-hero">
+      {artwork && failedArtwork !== artwork && <div className="media-details-ambient" aria-hidden="true" style={{ backgroundImage: `url("${artwork.replace(/["\\]/g, '')}")` }} />}
       {artwork && failedArtwork !== artwork && <img className="media-details-artwork" src={artwork} alt="" onError={() => setFailedArtwork(artwork)} />}
       <div className="media-details-poster" aria-hidden="true">
         {poster && failedPoster !== poster ? <img src={poster} alt="" onError={() => setFailedPoster(poster)} /> : <Film size={23} />}

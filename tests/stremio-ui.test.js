@@ -14,7 +14,7 @@ test('Stremio Home uses selected catalogs, keeps healthy shelves and supplies th
     if(path.endsWith('/catalogs'))return{catalogs};
     const p=new URL(path,'https://test.example').searchParams;
     if(p.get('category')==='shows')throw Error('Series unavailable');
-    assert.equal(p.get('limit'),'12');return{items:[{id:'movie',type:'movie',connectionId:'stremio'}]};
+    assert.equal(p.get('limit'),'20');return{items:[{id:'movie',type:'movie',connectionId:'stremio'}]};
   },new AbortController().signal);
   assert.equal(result.shelves.length,1);assert.equal(result.shelves[0].category,'films');assert.match(result.issues[0],/Series unavailable/);
 });
