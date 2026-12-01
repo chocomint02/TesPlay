@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { rateLimit } from 'express-rate-limit';
 import { remoteData, requestRemote, validateRemoteUrl, providerError } from './media.js';
 import { plainText } from './text.js';
-import { MATCH_LABELS, rankSubtitles, releaseInfo, remoteFileHash, streamReleaseName } from './subtitle-match.js';
+import { MATCH_LABELS, rankSubtitles, subtitleName, releaseInfo, remoteFileHash, streamReleaseName } from './subtitle-match.js';
 
 const CINEMETA = 'https://v3-cinemeta.strem.io/manifest.json';
 const MAX_ADDONS = 32;
@@ -437,7 +437,7 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
     const subtitleSignal = AbortSignal.timeout(5000);
     const subtitleResults = await pool(subtitleAddons, async addon => list((await fetchAddon(resourceUrl(addon, 'subtitles', id.type, id.videoId, extras), { signal: subtitleSignal })).subtitles));
     const seenSubtitles = new Set();
-    const subtitles = labelSubtitles(rankSubtitles([...list(stream.subtitles), ...subtitleResults.flatMap(r => r.value || [])].slice(0, 100).filter(s => s && typeof s === 'object'), video).flatMap(s => {
+    const subtitles = labelSubtitles(rankSubtitles([...list(stream.subtitles).map(s => ({ ...s, addonName: selected.addon.manifest.name })), ...subtitleResults.flatMap((r, i) => (r.value || []).map(s => ({ ...s, addonName: subtitleAddons[i].manifest.name })))].slice(0, 100).filter(s => s && typeof s === 'object'), video).flatMap(s => {
       try {
         if (typeof s.url !== 'string') return [];
         // OpenSubtitles v3 and similar addons serve SRT from extensionless paths; reject only other explicit formats.
@@ -447,7 +447,7 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
         // Addons can repeat a file; duplicate track IDs would make the entries indistinguishable in the player.
         if (seenSubtitles.has(trackId)) return [];
         seenSubtitles.add(trackId);
-        return [{ id: trackId, language: text(s.lang, 20), ...(s.match ? { match: s.match } : {}), url: ctx.media.register(req, c, { url: target, kind: 'subtitle', language: text(s.lang, 20), access: { type: id.type, contentKind: id.type } }) }];
+        return [{ id: trackId, language: text(s.lang, 20), ...(s.match ? { match: s.match } : {}), source: text(s.addonName, 60), ...(subtitleName(s) ? { name: text(subtitleName(s), 200) } : {}), url: ctx.media.register(req, c, { url: target, kind: 'subtitle', language: text(s.lang, 20), access: { type: id.type, contentKind: id.type } }) }];
       } catch { return []; }
     }));
     res.json({ provider: 'stremio', url, type: hls ? 'hls' : 'video', streamKind: 'direct-file', subtitles, sourceId: selected.id, message: selected.addon.manifest.name });

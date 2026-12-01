@@ -72,7 +72,7 @@ export function releaseInfo(name) {
 
 const WEB = new Set(['webdl', 'webrip']);
 const NAME_FIELDS = ['releaseName', 'release', 'filename', 'fileName', 'SubFileName', 'MovieReleaseName', 'title', 'name'];
-function subtitleName(subtitle) {
+export function subtitleName(subtitle) {
   for (const key of NAME_FIELDS) if (typeof subtitle[key] === 'string' && subtitle[key].trim()) return subtitle[key];
   try {
     const last = decodeURIComponent(new URL(subtitle.url).pathname.split('/').pop() || '');

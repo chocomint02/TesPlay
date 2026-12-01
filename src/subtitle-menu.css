@@ -1,0 +1,63 @@
+.subtitle-menu { position: absolute; inset: 0; z-index: 8; display: flex; flex-direction: column; gap: 18px; padding: clamp(16px, 4vw, 48px) clamp(16px, 5vw, 64px); background: linear-gradient(90deg, #0b0b0ded, #0b0b0dd9 60%, #0b0b0dcc); backdrop-filter: blur(14px); color: #fff; overflow: auto; overscroll-behavior: contain; animation: subtitle-menu-in .2s var(--ease, ease-out); }
+.subtitle-menu-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.subtitle-menu-heading h2 { margin: 0; font-size: clamp(26px, 3.4vw, 40px); font-weight: 600; letter-spacing: -.01em; }
+.subtitle-menu-columns { display: grid; grid-template-columns: minmax(170px, .8fr) minmax(240px, 1.4fr) minmax(220px, .9fr); gap: clamp(16px, 3vw, 40px); min-height: 0; flex: 1; }
+.subtitle-menu-columns > section { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
+.subtitle-menu h3 { margin: 0 0 4px; font-size: 15px; font-weight: 600; color: #ffffff99; }
+.subtitle-menu p { margin: 0; font-size: 13px; line-height: 1.5; color: #ffffffa6; }
+.subtitle-menu-languages > div { display: flex; flex-direction: column; gap: 4px; overflow: auto; }
+.subtitle-menu-style { overflow: auto; }
+.subtitle-language { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 48px; padding: 0 14px 0 16px; border: 0; border-radius: 14px; background: transparent; color: #fff; font: inherit; font-size: 17px; text-align: left; cursor: pointer; }
+.subtitle-language:hover { background: #ffffff12; }
+.subtitle-language.selected { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.subtitle-language:focus-visible, .subtitle-card:focus-visible, .subtitle-menu-style button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.subtitle-count { display: inline-grid; place-items: center; min-width: 26px; height: 26px; padding: 0 7px; border-radius: 13px; background: #ffffff1f; color: #fff; font-size: 13px; font-weight: 600; }
+.subtitle-language.selected .subtitle-count { background: color-mix(in srgb, var(--on-accent) 18%, transparent); color: var(--on-accent); }
+.subtitle-language.playing:not(.selected) { box-shadow: inset 3px 0 0 var(--accent); }
+.subtitle-cards { display: flex; flex-direction: column; gap: 8px; overflow: auto; padding-right: 2px; }
+.subtitle-card { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: 100%; padding: 14px 52px 14px 16px; border: 1px solid #ffffff14; border-radius: 16px; background: #ffffff0d; color: #fff; font: inherit; text-align: left; cursor: pointer; }
+.subtitle-card:hover { background: #ffffff17; }
+.subtitle-card.selected { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.subtitle-card-title { font-size: 16px; line-height: 1.35; overflow-wrap: anywhere; }
+.subtitle-card-check { position: absolute; top: 50%; right: 18px; transform: translateY(-50%); }
+.subtitle-card-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.subtitle-badge { padding: 3px 10px; border-radius: 999px; background: #ffffff1f; font-size: 12px; font-weight: 600; letter-spacing: .01em; }
+.subtitle-badge.built-in { background: #4f9dff33; color: #a9cdff; }
+.subtitle-badge.match { background: #4fd18b2e; color: #a6f0c6; }
+.subtitle-badge.note:not(.match) { background: transparent; box-shadow: inset 0 0 0 1px #ffffff2e; }
+.subtitle-card.selected .subtitle-badge { background: color-mix(in srgb, var(--on-accent) 14%, transparent); color: var(--on-accent); box-shadow: none; }
+.subtitle-menu-empty { padding: 14px 0; }
+.subtitle-menu .text-button { align-self: flex-start; padding: 8px 0; color: #ffffffcc; font-size: 13px; }
+.subtitle-menu-style > .subtitle-reset { align-self: flex-start; }
+.subtitle-style-block { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.subtitle-style-block > span { font-size: 16px; }
+.subtitle-stepper { display: flex; align-items: stretch; gap: 6px; }
+.subtitle-stepper button, .subtitle-stepper output { display: grid; place-items: center; min-width: 52px; height: 48px; border: 0; border-radius: 14px; background: #ffffff14; color: #fff; font: inherit; }
+.subtitle-stepper output { min-width: 104px; font-variant-numeric: tabular-nums; font-size: 16px; }
+.subtitle-stepper button { cursor: pointer; }
+.subtitle-stepper button:hover:not(:disabled) { background: #ffffff24; }
+.subtitle-menu-style button:disabled { opacity: .4; cursor: default; }
+.subtitle-reset { min-height: 40px; padding: 0 16px; border: 0; border-radius: 12px; background: #ffffff14; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+.subtitle-reset:hover:not(:disabled) { background: #ffffff24; }
+.subtitle-swatch-row { display: flex; gap: 10px; }
+.subtitle-swatch-row button { width: 32px; height: 32px; border: 2px solid #0008; border-radius: 50%; cursor: pointer; }
+.subtitle-swatch-row button[aria-checked=true] { outline: 2px solid var(--accent); outline-offset: 3px; }
+.subtitle-segments { display: flex; flex-wrap: wrap; gap: 6px; }
+.subtitle-segments button { min-height: 38px; padding: 0 14px; border: 0; border-radius: 12px; background: #ffffff14; color: #fff; font: inherit; font-size: 14px; cursor: pointer; }
+.subtitle-segments button[aria-checked=true], .subtitle-segments button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+@keyframes subtitle-menu-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .subtitle-menu { animation: none; } }
+
+/* Phones in portrait, and short landscape screens with little width. */
+@media (max-width: 760px) {
+  .subtitle-menu { gap: 14px; }
+  .subtitle-menu-columns { display: flex; flex-direction: column; gap: 18px; flex: none; }
+  .subtitle-menu-columns > section { min-height: auto; flex: none; }
+  .subtitle-menu-languages > div { flex-direction: row; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
+  .subtitle-language { flex: none; min-height: 42px; padding: 0 10px 0 14px; font-size: 15px; border-radius: 21px; background: #ffffff0f; }
+  .subtitle-language.playing:not(.selected) { box-shadow: inset 0 0 0 1px var(--accent); }
+  .subtitle-cards { overflow: visible; }
+  .subtitle-menu-style { display: grid !important; grid-template-columns: 1fr 1fr; gap: 14px !important; }
+  .subtitle-menu-style h3 { grid-column: 1 / -1; }
+}
+@media (max-width: 420px) { .subtitle-menu-style { grid-template-columns: 1fr; } }
