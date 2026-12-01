@@ -34,3 +34,17 @@ test('Stremio global search separates catalog groups so movies and series can pa
   assert.equal(rows.length,2);assert.notEqual(rows[0].id,rows[1].id);assert.equal(rows[0].hasMore,true);
   assert.match(rows[0].path,/category=films/);assert.match(rows[1].path,/category=shows/);
 });
+
+test('Movies and Series search query the searchable Stremio catalogs of that kind',async()=>{
+  const {searchShelves}=await module('library-browser');
+  const paths=[];
+  const rows=await searchShelves(connection,'movies','dune',async path=>{
+    paths.push(path);
+    if(path.includes('/catalogs'))return{catalogs:[{id:'films',name:'Catalog · Movies',type:'movie'},{id:'empty',name:'Empty',type:'movie'}]};
+    const p=new URL(path,'https://test.example').searchParams;
+    return{items:p.get('category')==='films'?[{id:'dune',title:'Dune',type:'movie'}]:[]};
+  },new AbortController().signal);
+  assert.match(paths[0],/\/stremio\/stremio\/catalogs\?kind=movie&search=1/);
+  assert.ok(paths.slice(1).every(path=>/q=dune/.test(path)&&/kind=movie/.test(path)));
+  assert.deepEqual(rows.map(r=>[r.title,r.items.length]),[['Catalog · Movies',1]]);
+});
