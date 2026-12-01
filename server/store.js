@@ -1,12 +1,11 @@
 import { initializeStoreSchema } from "./store-schema.js";
 import { installBrowserSessions } from './browser-sessions.js';
-import { validatePlayerPreferences, defaultPlayerPreferences } from './player-preferences.js';
+import { validatePlayerPreferences, defaultPlayerPreferences, extendedPlayerFields, readExtendedPlayerPreferences } from './player-preferences.js';
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { allows } from "./access.js";
-import { categoryLoaded, isIptv } from './iptv-selection.js';
 import {
   loadEncryptionKey,
   encryptJSON,
@@ -24,14 +23,10 @@ const publicProfile = (profile) => ({
   color: profile.color,
 });
 const descriptions = {
-  xtream: "Live TV, movies & series",
-  m3u: "Your IPTV playlist",
-  plex: "Your personal media server",
-  drive: "Your Google Drive library",
-  local: "Local & mounted network files",
   stremio: 'Your Stremio addons, movies & series',
-  youtube: "YouTube videos & channels",
 };
+// Databases from before the Stremio-only build can still hold other provider rows. They stay hidden.
+const SUPPORTED_TYPES = "('stremio')";
 const itemKey = (item) =>
   `${item.connectionId ?? "public"}:${item.type}:${item.id}`;
 
@@ -43,8 +38,9 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
   chmodSync(dbPath, 0o600);
   initializeStoreSchema(db, { itemKey });
   const writePlayerPreferences = (profileId, value) => db.prepare(
-    'INSERT INTO profile_player_preferences (profile_id,subtitle_language,subtitles_enabled,audio_language,quality_id) VALUES (?,?,?,?,?) ON CONFLICT(profile_id) DO UPDATE SET subtitle_language=excluded.subtitle_language,subtitles_enabled=excluded.subtitles_enabled,audio_language=excluded.audio_language,quality_id=excluded.quality_id',
-  ).run(profileId, value.subtitleLanguage, Number(value.subtitlesEnabled), value.audioLanguage, value.qualityId);
+    'INSERT INTO profile_player_preferences (profile_id,subtitle_language,subtitles_enabled,audio_language,quality_id,settings_json) VALUES (?,?,?,?,?,?) ON CONFLICT(profile_id) DO UPDATE SET subtitle_language=excluded.subtitle_language,subtitles_enabled=excluded.subtitles_enabled,audio_language=excluded.audio_language,quality_id=excluded.quality_id,settings_json=excluded.settings_json',
+  ).run(profileId, value.subtitleLanguage, Number(value.subtitlesEnabled), value.audioLanguage, value.qualityId,
+    JSON.stringify(Object.fromEntries(extendedPlayerFields.map(key => [key, value[key] ?? defaultPlayerPreferences[key]]))));
   const browsers = installBrowserSessions(db);
 
   function profiles(userId) {
@@ -141,27 +137,6 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
     };
   }
   function publicConnection(row) {
-    let authorization = {};
-    if (isIptv(row)) {
-      const config = decryptJSON(row.encrypted_config, key, `${row.user_id}:${row.id}`);
-      if (Object.hasOwn(config, 'loadedCategories')) authorization.loadedCategories = config.loadedCategories;
-    }
-    if (row.type === "youtube") {
-      const config = decryptJSON(
-        row.encrypted_config,
-        key,
-        `${row.user_id}:${row.id}`,
-      );
-      authorization = {
-        authMode:
-          config.authMode === "apiKey" || config.authMode === "oauth"
-            ? config.authMode
-            : config.refreshToken
-              ? "oauth"
-              : "apiKey",
-        oauthAuthorized: Boolean(config.refreshToken),
-      };
-    }
     return {
       id: row.id,
       type: row.type,
@@ -169,12 +144,11 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
       createdAt: row.created_at,
       configured: true,
       summary: descriptions[row.type] ?? "Connected media source",
-      ...authorization,
     };
   }
   function getConnection(userId, id) {
     const row = db
-      .prepare("SELECT * FROM connections WHERE id=? AND user_id=?")
+      .prepare(`SELECT * FROM connections WHERE id=? AND user_id=? AND type IN ${SUPPORTED_TYPES}`)
       .get(String(id), userId);
     if (!row) throw httpError(404, "That connection was not found.");
     return {
@@ -189,7 +163,7 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
   function listConnections(userId, decrypted = false) {
     const rows = db
       .prepare(
-        "SELECT * FROM connections WHERE user_id=? ORDER BY created_at,id",
+        `SELECT * FROM connections WHERE user_id=? AND type IN ${SUPPORTED_TYPES} ORDER BY created_at,id`,
       )
       .all(userId);
     return rows.map((row) =>
@@ -230,17 +204,17 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
   function visibleConnection(userId, id) {
     const user = db.prepare('SELECT role,disabled,independent FROM users WHERE id=?').get(userId);
     if (!user || user.disabled) throw httpError(403, 'This account is unavailable.');
-    if (db.prepare('SELECT id FROM connections WHERE id=? AND user_id=?').get(String(id),userId))
+    if (db.prepare(`SELECT id FROM connections WHERE id=? AND user_id=? AND type IN ${SUPPORTED_TYPES}`).get(String(id),userId))
       return { ...getConnection(userId,id), ownerId: userId };
     if (user.role === 'owner' || user.independent) throw httpError(404,'That connection was not found.');
-    const row = db.prepare('SELECT c.user_id,g.access FROM connection_grants g JOIN connections c ON c.id=g.connection_id WHERE g.user_id=? AND c.id=?').get(userId,String(id));
+    const row = db.prepare(`SELECT c.user_id,g.access FROM connection_grants g JOIN connections c ON c.id=g.connection_id WHERE g.user_id=? AND c.id=? AND c.type IN ${SUPPORTED_TYPES}`).get(userId,String(id));
     if (!row) throw httpError(403,'This connection is not shared with your account.');
     return { ...getConnection(row.user_id,id), ownerId: row.user_id, shared: true, access: JSON.parse(row.access) };
   }
   function visibleConnections(userId, decrypted=false) {
     const user = db.prepare('SELECT role,independent FROM users WHERE id=?').get(userId);
     if (user?.role === 'owner' || user?.independent) return listConnections(userId,decrypted);
-    const shared = db.prepare('SELECT connection_id FROM connection_grants WHERE user_id=? ORDER BY rowid').all(userId).map(row => {
+    const shared = db.prepare(`SELECT g.connection_id FROM connection_grants g JOIN connections c ON c.id=g.connection_id WHERE g.user_id=? AND c.type IN ${SUPPORTED_TYPES} ORDER BY g.rowid`).all(userId).map(row => {
       const c=visibleConnection(userId,row.connection_id);
       if (decrypted) return c;
       const {config,ownerId,...publicValue}=c; return publicValue;
@@ -250,7 +224,7 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
   function visibleItem(userId, item) {
     // Old saved demo entries are not part of a connected library.
     if (!item.connectionId && item.source?.toLowerCase() === 'open cinema') return false;
-    try { if (!item.connectionId) return Boolean(db.prepare("SELECT id FROM users WHERE id=? AND (role='owner' OR independent=1)").get(userId)); const c=visibleConnection(userId,item.connectionId); return categoryLoaded(c,item) && allows(c.access,item); }
+    try { if (!item.connectionId) return Boolean(db.prepare("SELECT id FROM users WHERE id=? AND (role='owner' OR independent=1)").get(userId)); const c=visibleConnection(userId,item.connectionId); return allows(c.access,item); }
     catch { return false; }
   }
   function queue(profileId) { return db.prepare('SELECT item FROM watch_queue WHERE profile_id=? ORDER BY position,rowid').all(profileId).map(r=>JSON.parse(r.item)); }
@@ -285,6 +259,23 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
         if (passwordHash || disabled) db.prepare("DELETE FROM sessions WHERE user_id=?").run(id);
         db.exec("COMMIT");
       } catch(e) {db.exec("ROLLBACK");throw e;}
+    },
+    passwordHash(id) {
+      return db.prepare("SELECT password_hash FROM users WHERE id=?").get(id)?.password_hash ?? null;
+    },
+    // Replaces an account's password and ends every other sign-in for it,
+    // including QR remotes, so only the browser that made the change stays
+    // signed in. Returns the ended session ids so live streams can be closed.
+    changePassword(id, passwordHash, keepSessionId) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        if (!db.prepare("UPDATE users SET password_hash=? WHERE id=?").run(passwordHash, id).changes)
+          throw httpError(404, "That account was not found.");
+        const ended = db.prepare("SELECT id FROM sessions WHERE user_id=? AND id<>?").all(id, keepSessionId).map((row) => row.id);
+        db.prepare("DELETE FROM sessions WHERE user_id=? AND id<>?").run(id, keepSessionId);
+        db.exec("COMMIT");
+        return ended;
+      } catch (e) { db.exec("ROLLBACK"); throw e; }
     },
     deleteMember(id) { if(!db.prepare("SELECT id FROM users WHERE id=? AND role='member'").get(id)) throw httpError(404,"That member account was not found."); db.prepare("DELETE FROM users WHERE id=?").run(id); },
     toggleStar(profileId,value) {
@@ -357,58 +348,22 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
       return publicUser(db.prepare("SELECT * FROM users WHERE id=?").get(id));
     },
     preferences(userId) {
-      const row = db
-        .prepare(
-          "SELECT auto_play_next,hide_youtube_shorts FROM user_preferences WHERE user_id=?",
-        )
-        .get(userId);
-      return {
-        autoPlayNext: row ? Boolean(row.auto_play_next) : true,
-        ...(row?.hide_youtube_shorts != null
-          ? { hideYouTubeShorts: Boolean(row.hide_youtube_shorts) }
-          : {}),
-      };
+      const row = db.prepare("SELECT auto_play_next FROM user_preferences WHERE user_id=?").get(userId);
+      return { autoPlayNext: row ? Boolean(row.auto_play_next) : true };
     },
-    savePreferences(userId, value, { initializeYouTubeShorts = false } = {}) {
-      const fields =
-        value && typeof value === "object" && !Array.isArray(value)
-          ? Object.keys(value)
-          : [];
-      if (
-        !fields.length ||
-        fields.some(
-          (field) =>
-            !["autoPlayNext", "hideYouTubeShorts"].includes(field) ||
-            typeof value[field] !== "boolean",
-        ) ||
-        typeof initializeYouTubeShorts !== "boolean" ||
-        (initializeYouTubeShorts &&
-          (fields.length !== 1 || fields[0] !== "hideYouTubeShorts"))
-      )
+    savePreferences(userId, value) {
+      const fields = value && typeof value === "object" && !Array.isArray(value) ? Object.keys(value) : [];
+      if (!fields.length || fields.some((field) => field !== "autoPlayNext" || typeof value[field] !== "boolean"))
         throw httpError(400, "Choose valid account preferences.");
-      if (initializeYouTubeShorts) {
-        // A browser's legacy choice can initialize an unset account only. The
-        // conditional write prevents another browser's saved choice being lost.
-        db.prepare(
-          "INSERT INTO user_preferences (user_id,auto_play_next,hide_youtube_shorts) VALUES (?,1,?) ON CONFLICT(user_id) DO UPDATE SET hide_youtube_shorts=excluded.hide_youtube_shorts WHERE user_preferences.hide_youtube_shorts IS NULL",
-        ).run(userId, Number(value.hideYouTubeShorts));
-      } else {
-        const autoPlayNext = Object.hasOwn(value, "autoPlayNext")
-          ? Number(value.autoPlayNext)
-          : null;
-        const hideYouTubeShorts = Object.hasOwn(value, "hideYouTubeShorts")
-          ? Number(value.hideYouTubeShorts)
-          : null;
-        db.prepare(
-          "INSERT INTO user_preferences (user_id,auto_play_next,hide_youtube_shorts) VALUES (?,COALESCE(?,1),?) ON CONFLICT(user_id) DO UPDATE SET auto_play_next=COALESCE(?,user_preferences.auto_play_next),hide_youtube_shorts=COALESCE(excluded.hide_youtube_shorts,user_preferences.hide_youtube_shorts)",
-        ).run(userId, autoPlayNext, hideYouTubeShorts, autoPlayNext);
-      }
+      db.prepare(
+        "INSERT INTO user_preferences (user_id,auto_play_next) VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET auto_play_next=excluded.auto_play_next",
+      ).run(userId, Number(value.autoPlayNext));
       return this.preferences(userId);
     },
     playerPreferences(userId, profileId) {
       if (!db.prepare("SELECT id FROM profiles WHERE id=? AND user_id=?").get(profileId,userId)) throw httpError(404,"That profile was not found.");
       const row=db.prepare("SELECT * FROM profile_player_preferences WHERE profile_id=?").get(profileId);
-      return { subtitleLanguage:row?.subtitle_language || null, subtitlesEnabled:Boolean(row?.subtitles_enabled), audioLanguage:row?.audio_language || null, qualityId:row?.quality_id || 'auto' };
+      return { subtitleLanguage:row?.subtitle_language || null, subtitlesEnabled:Boolean(row?.subtitles_enabled), audioLanguage:row?.audio_language || null, qualityId:row?.quality_id || 'auto', ...readExtendedPlayerPreferences(row?.settings_json) };
     },
     savePlayerPreferences(userId, profileId, value) {
       const saved=validatePlayerPreferences(value,this.playerPreferences(userId,profileId));

@@ -10,7 +10,7 @@ export default function useAccountPreferences({ userId, canWrite, onError }: {
   const [snapshot, setSnapshot] = useState<PreferencesSnapshot>({ preferences: defaultAccountPreferences, ready: false, busy: !!userId });
   const [loadedAccount, setLoadedAccount] = useState<string | undefined>();
   const controller = useMemo(() => new AccountPreferencesController({
-    request: api, publish: setSnapshot, onError, storage: () => localStorage,
+    request: api, publish: setSnapshot, onError,
   }), [onError]);
   useLayoutEffect(() => {
     setLoadedAccount(userId);

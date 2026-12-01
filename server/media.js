@@ -7,6 +7,12 @@ import { realpath, stat } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { once } from "node:events";
+import { Readable } from "node:stream";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { convertedAudioLayout, createAudioConverter, probeAudioSource } from "./audio-conversion.js";
+import { subtitleText } from "./subtitle-text.js";
 
 // Pool by origin AND the validated DNS address. A later DNS answer cannot
 // reuse a socket to an address that the current request did not authorize.
@@ -191,7 +197,88 @@ export async function requestRemote(input, options = {}, depth = 0) {
   return response;
 }
 
+const CONTENT_RANGE = /^bytes (\d+)-(\d+)\/(\d+|\*)$/;
+// Consecutive reconnects allowed without receiving any new data.
+export const MEDIA_RESUME_ATTEMPTS = 4;
+
+// The byte span a provider's file response promises, or null when an early
+// close could not be detected (no length) or continued (no byte positions).
+export function resumableSpan(response) {
+  const length = Number(response.headers["content-length"]);
+  if (!Number.isSafeInteger(length) || length <= 0) return null;
+  if (response.statusCode === 206) {
+    const match = CONTENT_RANGE.exec(String(response.headers["content-range"] || ""));
+    if (!match) return null;
+    const start = Number(match[1]), end = Number(match[2]);
+    if (end - start + 1 !== length) return null;
+    return { start, end, total: match[3] };
+  }
+  if (response.statusCode === 200) return { start: 0, end: length - 1, total: String(length) };
+  return null;
+}
+
+// A continuation must be the same file, starting exactly where delivery stopped.
+function continues(original, next, offset, span) {
+  const match = CONTENT_RANGE.exec(String(next.headers["content-range"] || ""));
+  if (next.statusCode !== 206 || !match || Number(match[1]) !== offset || Number(match[2]) > span.end) return false;
+  if (span.total !== "*" && match[3] !== "*" && match[3] !== span.total) return false;
+  for (const name of ["etag", "last-modified"])
+    if (original.headers[name] && next.headers[name] && original.headers[name] !== next.headers[name]) return false;
+  return true;
+}
+
+// Relays a provider's media file. When the provider closes the connection early,
+// request the remaining bytes and continue the same response, so the player
+// does not see the drop. Gives up (closing the response, as before) when the
+// provider cannot continue the same file or keeps failing without progress.
+export async function relayResumable(first, res, span, reopen, signal, wait = delay) {
+  let upstream = first, offset = span.start, failures = 0;
+  for (;;) {
+    try {
+      for await (const chunk of upstream) {
+        offset += chunk.length;
+        failures = 0;
+        if (!res.write(chunk)) await once(res, "drain", { signal });
+      }
+    } catch {
+      // A provider that closes early surfaces here; completeness is checked below.
+    }
+    if (signal.aborted) return upstream.destroy();
+    if (offset > span.end) return res.end();
+    upstream.destroy();
+    if (++failures > MEDIA_RESUME_ATTEMPTS) {
+      console.warn("TesPlay media: the provider kept closing this stream early; stopping.");
+      return res.destroy();
+    }
+    console.warn(`TesPlay media: the provider closed a stream early; resuming (attempt ${failures} of ${MEDIA_RESUME_ATTEMPTS}).`);
+    try {
+      await wait(500 * failures, undefined, { signal });
+      const next = await reopen(`bytes=${offset}-${span.end}`);
+      if ([408, 429, 500, 502, 503, 504].includes(next.statusCode)) {
+        // Busy or briefly unavailable: count it and try again.
+        next.destroy();
+        upstream = Readable.from([]);
+        continue;
+      }
+      if (!continues(first, next, offset, span)) {
+        next.destroy();
+        console.warn("TesPlay media: the provider cannot continue this stream from the same position; stopping.");
+        return res.destroy();
+      }
+      upstream = next;
+    } catch {
+      if (signal.aborted) return;
+      // Connection failed: count it and try again with nothing to read.
+      upstream = Readable.from([]);
+    }
+  }
+}
+
 export async function readBody(stream, max = 16 * 1024 * 1024) {
+  return (await readBytes(stream, max)).toString("utf8");
+}
+
+export async function readBytes(stream, max = 16 * 1024 * 1024) {
   const parts = [];
   let size = 0;
   for await (const chunk of stream) {
@@ -202,7 +289,7 @@ export async function readBody(stream, max = 16 * 1024 * 1024) {
     }
     parts.push(chunk);
   }
-  return Buffer.concat(parts).toString("utf8");
+  return Buffer.concat(parts);
 }
 
 export async function remoteData(url, options = {}) {
@@ -323,6 +410,56 @@ export function createMediaService(ctx) {
   const resources = new Map();
   const socketOwners = new WeakMap();
   const watchedSockets = new WeakSet();
+  const ffmpeg = ctx.ffmpegPath || process.env.FFMPEG_PATH || "ffmpeg";
+  const ffprobe = ctx.ffprobePath || process.env.FFPROBE_PATH || "ffprobe";
+  const conversions = new Set();
+  let encoderCheck;
+  // FFmpeg reads remote sources through this loopback-only bridge, so it gets the
+  // same address checks, provider headers and early-close resume as the player,
+  // and never sees provider credentials or follows redirects on its own.
+  const bridged = new Map();
+  let bridge;
+  async function bridgeUrl(source, headers) {
+    if (!bridge) {
+      bridge = new Promise((resolve, reject) => {
+        const server = http.createServer((req, res) => void bridgeHandler(req, res));
+        server.unref();
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => resolve(server));
+      }).catch((error) => { bridge = undefined; throw error; });
+    }
+    const server = await bridge;
+    const now = Date.now();
+    for (const [key, entry] of bridged) if (entry.expires < now) bridged.delete(key);
+    const id = randomBytes(24).toString("base64url");
+    bridged.set(id, { url: source.url, headers, allowedPrivateHosts: source.allowedPrivateHosts, expires: now + 12 * 3600000 });
+    return { id, url: `http://127.0.0.1:${server.address().port}/${id}` };
+  }
+  async function bridgeHandler(req, res) {
+    const controller = new AbortController();
+    res.once("close", () => { if (!res.writableFinished) controller.abort(); });
+    const entry = bridged.get(req.url.slice(1));
+    if (!entry || !["GET", "HEAD"].includes(req.method)) return res.writeHead(404).end();
+    try {
+      const reopen = (range) => requestRemote(entry.url, {
+        headers: { ...entry.headers, ...(range ? { Range: range } : {}) }, method: req.method,
+        allowedPrivateHosts: entry.allowedPrivateHosts, timeout: 45000, signal: controller.signal,
+      });
+      const upstream = await reopen(req.headers.range);
+      if (upstream.statusCode >= 400) { upstream.resume(); return res.writeHead(upstream.statusCode === 416 ? 416 : 502).end(); }
+      const headers = {};
+      for (const name of ["content-type", "content-length", "content-range", "accept-ranges"])
+        if (upstream.headers[name]) headers[name] = upstream.headers[name];
+      res.writeHead(upstream.statusCode, headers);
+      if (req.method === "HEAD") { upstream.destroy(); return res.end(); }
+      const span = resumableSpan(upstream);
+      if (span) return await relayResumable(upstream, res, span, reopen, controller.signal);
+      upstream.once("error", () => res.destroy());
+      upstream.pipe(res);
+    } catch {
+      if (!res.headersSent) res.writeHead(502).end(); else res.destroy();
+    }
+  }
   const unavailableArtwork = (res) => res.status(200)
     .set("Cache-Control", "private, max-age=300")
     .set("X-TesPlay-Artwork", "unavailable")
@@ -330,18 +467,7 @@ export function createMediaService(ctx) {
     .send('<svg xmlns="http://www.w3.org/2000/svg" width="480" height="720" viewBox="0 0 480 720"><rect width="480" height="720" fill="#17202b"/><g transform="translate(192 312)" fill="none" stroke="#64758a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="12" width="88" height="72" rx="10"/><path d="M36 12v72m24-72v72M4 36h32m24 0h32M4 60h32m24 0h32"/></g></svg>');
   function identity(connection, profileId) {
     if (connection?.type === 'stremio') return createHash('sha256').update(JSON.stringify([connection.config.authKey || '', (connection.config.addons || []).map(a => [a.key, a.url, a.enabled])])).digest('hex');
-    if (connection?.type !== "plex") return null;
-    return createHash("sha256")
-      .update(
-        JSON.stringify([
-          connection.config.url,
-          connection.config.profileTokens?.[profileId]?.token ||
-            connection.config.token ||
-            "",
-          connection.config.ownerProfileId || "",
-        ]),
-      )
-      .digest("hex");
+    return null;
   }
   function register(req, connection, resource) {
     const now = Date.now();
@@ -400,34 +526,82 @@ export function createMediaService(ctx) {
     if(connection && item.access && ctx.assertAccess) ctx.assertAccess(req,connection,item.access);
     if (item.identity !== identity(connection, ctx.getProfileId(req)))
       throw providerError(
-        connection?.type === 'stremio' ? 'Your Stremio connection changed. Open the title again.' : "The selected Plex profile changed. Open the title again.",
+        'Your Stremio connection changed. Open the title again.',
         404,
       );
     return {item, connection};
   }
-  async function heartbeatHandler(req, res, next) {
+  async function audioConversionHandler(req, res, next) {
     const controller = new AbortController();
-    res.once('close', () => {if (!res.writableFinished) controller.abort();});
+    res.once("close", () => { if (!res.writableFinished) controller.abort(); });
     try {
-      const {item, connection} = authorizedResource(req);
-      if (connection?.type !== 'plex' || item.kind !== 'hls' || !/^[a-f0-9]{24}$/.test(item.plexSessionId || ''))
-        throw providerError('This media does not have a Plex transcode session.', 400);
-      const url = new URL('/video/:/transcode/universal/ping', connection.config.url);
-      url.searchParams.set('session', item.plexSessionId);
-      item.controllers ??= new Set();
-      item.controllers.add(controller);
-      res.once('close', () => item.controllers.delete(controller));
-      const response = await requestRemote(url.toString(), {
-        headers: item.headers, allowedPrivateHosts: item.allowedPrivateHosts,
-        timeout: 10000, signal: controller.signal,
+      const { item: source, connection } = authorizedResource(req);
+      if (!["video", "direct-file", undefined].includes(source.kind) || source.hlsChild || source.hlsText || /\.m3u8(?:[?#]|$)/i.test(source.url || ""))
+        throw providerError("Only video files can have their audio converted.", 400);
+      const requested = req.body?.track;
+      if (requested !== undefined && requested !== null && (!Number.isInteger(requested) || requested < 0 || requested > 31))
+        throw providerError("Choose a valid audio track.", 400);
+      let running = 0;
+      for (const record of conversions) if (record.converter?.processes) running++;
+      if (running >= 3) throw providerError("Audio conversion is busy with other streams. Try again shortly.", 429);
+      encoderCheck ??= promisify(execFile)(ffmpeg, ["-hide_banner", "-encoders"], { timeout: 15_000, maxBuffer: 4 * 1024 * 1024 })
+        .then(({ stdout }) => { if (!/\blibmp3lame\b/.test(stdout)) throw providerError("Audio conversion needs FFmpeg with MP3 (libmp3lame) support on the TesPlay host.", 501); })
+        .catch((error) => { encoderCheck = undefined; throw error.status ? error : providerError("Audio conversion needs FFmpeg installed on the TesPlay host.", 501); });
+      await encoderCheck;
+      // Local files are read directly; remote ones through the loopback bridge.
+      let input, network, bridgeId;
+      if (source.root) {
+        input = await containedPath(source.root, source.relative);
+        network = false;
+      } else {
+        const headers = source.getHeaders ? await source.getHeaders(req, connection) : source.headers;
+        ({ id: bridgeId, url: input } = await bridgeUrl(source, headers));
+        network = true;
+      }
+      source.audioProbe ??= probeAudioSource({ ffprobe, input, network, signal: AbortSignal.timeout(30_000) })
+        .catch((error) => { source.audioProbe = undefined; throw error.status ? error : providerError("The source's audio tracks could not be read for conversion.", 502); });
+      const probe = await source.audioProbe;
+      controller.signal.throwIfAborted();
+      const chosen = probe.audio.find((track) => track.ordinal === requested) || probe.audio.find((track) => track.default) || probe.audio[0];
+      const layout = convertedAudioLayout(probe.duration);
+      const audioUrl = register(req, connection, {
+        kind: "converted-audio", access: source.access,
+        remoteRoomId: source.remoteRoomId, remoteHostSessionId: source.remoteHostSessionId, remoteMediaId: source.remoteMediaId,
+        conversion: { input, network, ordinal: chosen.ordinal, frames: layout.frames, header: layout.header }, bridgeId,
       });
-      response.resume();
-      if (response.statusCode < 200 || response.statusCode >= 300)
-        throw providerError('Plex could not keep this stream active.', 502);
-      item.expires = Date.now() + 12 * 3600000;
-      res.setHeader('Cache-Control', 'private, no-store');
-      res.json({ok: true});
-    } catch (error) {next(error);}
+      conversions.add(resources.get(audioUrl.slice("/api/media/".length)));
+      const name = (track) => {
+        const language = track.language ? new Intl.DisplayNames(["en"], { type: "language" }).of(track.language) : null;
+        return (track.title || language || `Audio ${track.ordinal + 1}`).slice(0, 80);
+      };
+      // Track IDs match the player's own IDs for the file (file-audio-N, N from 1), so a
+      // track chosen before conversion stays chosen.
+      res.setHeader("Cache-Control", "private, no-store");
+      res.json({
+        audioUrl,
+        selectedAudioTrackId: `file-audio-${chosen.ordinal + 1}`,
+        audioTracks: probe.audio.map((track) => ({ id: `file-audio-${track.ordinal + 1}`, label: name(track), language: track.language, codec: "mp3" })),
+      });
+    } catch (error) { next(error); }
+  }
+  async function serveConvertedAudio(item, req, res, signal) {
+    item.converter ??= createAudioConverter({ ffmpeg, ...item.conversion });
+    const size = item.converter.size;
+    const range = parseRange(req.headers.range, size);
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Content-Type", "audio/mp4");
+    if (range === false) return res.status(416).set("Content-Range", `bytes */${size}`).end();
+    if (range) res.status(206).set("Content-Range", `bytes ${range.start}-${range.end}/${size}`);
+    res.setHeader("Content-Length", range ? range.end - range.start + 1 : size);
+    if (req.method === "HEAD") return res.end();
+    try {
+      await item.converter.stream(range ? range.start : 0, range ? range.end : size - 1, async (chunk) => {
+        if (!res.write(chunk)) await once(res, "drain", { signal });
+      }, signal);
+      res.end();
+    } catch {
+      if (!signal.aborted) res.destroy();
+    }
   }
   async function handler(req, res, next) {
     const controller = new AbortController();
@@ -447,6 +621,7 @@ export function createMediaService(ctx) {
       item.expires = Date.now() + 12 * 3600000;
       res.setHeader("Cache-Control", "private, no-store");
       res.setHeader("X-Content-Type-Options", "nosniff");
+      if (item.kind === "converted-audio") return await serveConvertedAudio(item, req, res, controller.signal);
       // Adapter inspection and decoder startup read the same playlist back to
       // back. Some live providers require the first segment to be requested
       // before accepting another playlist read. Share that initial snapshot;
@@ -533,46 +708,6 @@ export function createMediaService(ctx) {
         signal: controller.signal,
         onSocket: retainSocket,
       });
-      // Xtream can briefly reject a segment while registering a fresh HLS
-      // viewer. Retry only authenticated playlist children, within a bounded
-      // startup budget; never retry a denied catalog or unrelated media URL.
-      for (let attempt = 0; item.hlsChild && connection?.type === 'xtream' &&
-           [403, 408, 429, 502, 503, 504].includes(upstream.statusCode) && attempt < 2; attempt++) {
-        upstream.resume();
-        const parent = resources.get(item.parentToken);
-        if (attempt === 0 && upstream.statusCode === 403 && parent?.entryUrl) {
-          const renewed = await requestRemote(parent.entryUrl, {
-            headers: parent.entryHeaders, allowedPrivateHosts: parent.allowedPrivateHosts,
-            timeout: 45000, signal: controller.signal, onSocket: retainSocket,
-          });
-          if (renewed.statusCode >= 200 && renewed.statusCode < 300) {
-            const text = await readBody(renewed, 2 * 1024 * 1024);
-            if (text.trimStart().startsWith('#EXTM3U')) {
-              let replacement;
-              rewriteHls(text, renewed.finalUrl, (url, metadata) => {
-                if (metadata && metadata.sequence === item.hlsSequence)
-                  replacement = validateRemoteUrl(url);
-                return url;
-              });
-              // Providers can encrypt filenames with the viewer's token. Use
-              // HLS sequence identity to retain the exact timeline on renewal.
-              if (replacement) {
-                const refreshedHeaders = redirectedHeaders(parent.entryHeaders, parent.entryUrl, renewed.finalUrl);
-                item.url = replacement.toString();
-                item.headers = replacement.origin === new URL(renewed.finalUrl).origin ? refreshedHeaders : {};
-                parent.url = renewed.finalUrl;
-                parent.headers = refreshedHeaders;
-                parent.manifest = undefined;
-              }
-            }
-          } else renewed.resume();
-        }
-        await delay(250 * 2 ** attempt, undefined, { signal: controller.signal });
-        upstream = await requestRemote(item.url, {
-          headers: { ...item.headers, ...(req.headers.range ? { Range: req.headers.range } : {}) }, allowedPrivateHosts: item.allowedPrivateHosts,
-          timeout: 45000, signal: controller.signal, onSocket: retainSocket,
-        });
-      }
       const contentType = String(
         upstream.headers["content-type"] || "application/octet-stream",
       );
@@ -612,17 +747,7 @@ export function createMediaService(ctx) {
             "The provider did not return an HLS playlist.",
             502,
           );
-        // Xtream start URLs can create a new HLS session on every GET. Follow
-        // the validated redirect once, then refresh that same rolling playlist.
-        // Preserve the redirect's credential boundary on subsequent requests.
         const manifestHeaders = redirectedHeaders(sourceHeaders, manifestOrigin, upstream.finalUrl);
-        if (connection?.type === 'xtream' && upstream.finalUrl !== item.url &&
-            (!item.getHeaders || new URL(upstream.finalUrl).origin === new URL(item.url).origin)) {
-          item.entryUrl ??= item.url;
-          item.entryHeaders ??= currentHeaders;
-          item.headers = manifestHeaders;
-          item.url = upstream.finalUrl;
-        }
         // A playlist may be fetched several times while probing and seeking.
         // Keep its child URLs stable so byte ranges and engine resource ownership
         // refer to the same media, without accumulating a new set on every read.
@@ -652,7 +777,7 @@ export function createMediaService(ctx) {
       if (item.kind === "subtitle")
         return res
           .type("text/vtt")
-          .send(subtitleToVtt(await readBody(upstream, 2 * 1024 * 1024)));
+          .send(subtitleToVtt(subtitleText(await readBytes(upstream, 2 * 1024 * 1024), item.language)));
       // Only media/artwork/text subtitles can be served through the authenticated proxy.
       if (
         !/^(?:video\/|audio\/|image\/(?:png|jpeg|jpg|webp|gif|avif)(?:;|$)|application\/(?:octet-stream|x-subrip|mp4)(?:;|$)|text\/(?:vtt|plain)(?:;|$))/i.test(
@@ -679,6 +804,17 @@ export function createMediaService(ctx) {
         return res.end();
       }
       res.once("close", () => upstream.destroy());
+      // Media files can be continued from the last delivered byte when a provider
+      // closes its connection early. Playlist segments and artwork keep the simple relay.
+      const span = !item.hlsChild && item.kind !== "artwork" ? resumableSpan(upstream) : null;
+      if (span)
+        return await relayResumable(upstream, res, span, (range) => requestRemote(item.url, {
+          headers: { ...currentHeaders, Range: range },
+          allowedPrivateHosts: item.allowedPrivateHosts,
+          timeout: 45000,
+          signal: controller.signal,
+          onSocket: retainSocket,
+        }), controller.signal);
       upstream.once("error", () => res.destroy());
       upstream.pipe(res);
     } catch (error) {
@@ -703,6 +839,9 @@ export function createMediaService(ctx) {
         if (!resource || resource.userId !== req.user.id || resource.profileId !== item.profileId) continue;
         for (const child of resource.children?.values() || []) pending.push(child.slice('/api/media/'.length));
         for (const active of resource.controllers || []) active.abort();
+        resource.converter?.close();
+        conversions.delete(resource);
+        if (resource.bridgeId) bridged.delete(resource.bridgeId);
         // Close only this stream's idle transports. A pooled socket currently
         // being used by another viewer must remain connected.
         for (const socket of resource.sockets || [])
@@ -712,5 +851,5 @@ export function createMediaService(ctx) {
       res.json({ released: true });
     } catch (error) { next(error); }
   }
-  return { register, handler, heartbeatHandler, releaseHandler };
+  return { register, handler, releaseHandler, audioConversionHandler };
 }

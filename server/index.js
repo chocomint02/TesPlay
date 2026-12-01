@@ -11,7 +11,6 @@ import { assertAllowed } from "./access.js";
 import { createAuthContext } from "./auth-context.js";
 import { registerAuthRoutes, registerSessionRoutes } from "./auth-routes.js";
 import { createConnectionContext, registerConnectionRoutes } from "./connection-routes.js";
-import { categoryLoaded } from './iptv-selection.js';
 import { createLibraryContext, registerLibraryRoutes } from "./library-routes.js";
 import { registerProfileRoutes } from "./profile-routes.js";
 import { registerAccountRoutes } from "./account-routes.js";
@@ -152,8 +151,8 @@ export async function createApp(options = {}) {
     getProfileId,
     libraryState: (req) => visibleLibrary(req),
     stars: library.stars,
-    assertAccess(req,c,value) { if (!categoryLoaded(c,value)) throw httpError(403,'This category is not loaded. Enable it in IPTV settings.'); assertAllowed(c.access,value); req.mediaAccess=value; },
-    canAccess(req,c,value) { try { if (!categoryLoaded(c,value)) return false; assertAllowed(c.access,value); return true; } catch { return false; } },
+    assertAccess(req,c,value) { assertAllowed(c.access,value); req.mediaAccess=value; },
+    canAccess(req,c,value) { try { assertAllowed(c.access,value); return true; } catch { return false; } },
     readProviderCatalog: (...args) => store.readProviderCatalog(...args),
     writeProviderCatalog: (...args) => store.writeProviderCatalog(...args),
     sealMedia: (value) => store.sealMedia(value),
@@ -191,12 +190,12 @@ export async function createApp(options = {}) {
   app.use("/api", requireAuth);
   app.use('/api',(req,_res,next)=>{
     if (req.session.scope !== 'remote') return next();
-    const allowedGet = req.method === 'GET' && (['/connections','/catalog','/episodes','/playback/options','/library/state','/settings','/player/preferences'].includes(req.path) || /^\/media\//.test(req.path) || /^\/plex\/[^/]+\/(sections|hubs|list|continuity)$/.test(req.path) || /^\/stremio\/[^/]+\/catalogs$/.test(req.path) || /^\/youtube\/[^/]+\/(feed|subscriptions|playlists|search|channel\/[^/]+\/videos|playlist\/[^/]+\/videos)$/.test(req.path));
+    const allowedGet = req.method === 'GET' && (['/connections','/catalog','/episodes','/playback/options','/library/state','/settings','/player/preferences'].includes(req.path) || /^\/media\//.test(req.path) || /^\/stremio\/[^/]+\/catalogs$/.test(req.path));
     const allowedPost = req.method === 'POST' && ['/auth/logout','/library/favorites','/library/stars','/library/queue'].includes(req.path);
     return allowedGet || allowedPost ? next() : next(httpError(403,'This browser is authorized as a remote only.'));
   });
   app.get(["/api/media/:token", "/api/v1/media/:token"], ctx.media.handler);
-  app.post('/api/media/:token/heartbeat', ctx.media.heartbeatHandler);
+  app.post('/api/media/:token/audio-conversion', ctx.media.audioConversionHandler);
   app.delete(["/api/media/:token", "/api/v1/media/:token"], ctx.media.releaseHandler);
   // Registrars share the gates above; keep authentication and remote scope
   // checks ahead of every account, profile, library and connection route.
@@ -206,25 +205,12 @@ export async function createApp(options = {}) {
   ctx.requireConnectionManager = requireConnectionManager;
   registerConnectionRoutes(app, { store, ctx, requireOwner:requireConnectionManager });
   registerLibraryRoutes(app, { store, ctx, getProfileId, visibleLibrary, ownedItem });
-  registerAccountRoutes(app, { store, requireOwner, qrAuth });
-  // Provider authorization/settings belong to each connection's owner. Token refreshes inside
-  // authenticated browsing still update the original encrypted connector.
-  app.use('/api/plex',(req,res,next)=>{
-    const pathname=req.originalUrl.split('?')[0];
-    if(req.method!=='GET' || !/\/(sections|hubs|list|watchlist|continuity)$/.test(pathname)) return requireConnectionManager(req,res,next);
-    next();
-  });
+  registerAccountRoutes(app, { store, requireOwner, qrAuth, remote });
   const requireManagedConnection = (req,_res,next) => {
     try { ctx.getManagedConnection(req,req.params.connectionId || req.params.id); next(); }
     catch(error) { next(error); }
   };
-  app.use(['/api/plex/:connectionId/servers','/api/plex/:connectionId/server','/api/plex/:connectionId/profiles','/api/plex/:connectionId/profile'],requireManagedConnection);
-  app.use(['/api/drive/auth','/api/drive/callback','/api/youtube/auth','/api/youtube/callback'],requireConnectionManager);
   app.post('/api/connections/:id/test',requireConnectionManager,requireManagedConnection,(req,res,next)=>next());
-  app.get('/api/connections/:id/categories',requireConnectionManager,requireManagedConnection,(req,res,next)=>next());
-  app.post('/api/connections/categories/preview',requireConnectionManager,(req,res,next)=>next());
-  app.use(['/api/radio','/api/youtube/resolve'],requireConnectionManager);
-  app.get('/api/connection-capabilities',(req,res)=>res.json({googleConfigured:Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),canUseLocal:req.user.role==='owner'}));
   function settings(req) {
     return {
       serverName: process.env.SERVER_NAME || "TesPlay",
@@ -236,20 +222,9 @@ export async function createApp(options = {}) {
   }
   app.get("/api/settings", (req, res) => res.json(settings(req)));
   app.patch("/api/settings", (req, res) => {
-    if (
-      !req.body ||
-      typeof req.body !== "object" ||
-      Array.isArray(req.body) ||
-      Object.keys(req.body).some(
-        (key) => !["preferences", "initializeYouTubeShorts"].includes(key),
-      ) ||
-      (Object.hasOwn(req.body, "initializeYouTubeShorts") &&
-        req.body.initializeYouTubeShorts !== true)
-    )
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body) || Object.keys(req.body).some((key) => key !== "preferences"))
       throw httpError(400, "Choose valid account preferences.");
-    store.savePreferences(req.user.id, req.body.preferences, {
-      initializeYouTubeShorts: req.body.initializeYouTubeShorts === true,
-    });
+    store.savePreferences(req.user.id, req.body.preferences);
     res.json(settings(req));
   });
   if (options.registerProviders !== false) {

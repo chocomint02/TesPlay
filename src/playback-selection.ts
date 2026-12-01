@@ -1,8 +1,8 @@
 import { ALL_FORMATS, Input, UrlSource } from 'mediabunny';
 import type { MediaTrack } from '@canvas-stream-player/contracts';
-import { AccessSessionExpiredError, api, tesPlayFetch, youtubeId } from './api';
-import type { MediaItem, Playback, PlaybackSettings, PlaybackOptions, PlayerPreferences } from './types';
-import { defaultPlayerPreferences, preferredLanguageTrack } from './player-preferences';
+import { AccessSessionExpiredError, api, tesPlayFetch } from './api';
+import type { MediaItem, Playback, PlaybackSettings, PlayerPreferences } from './types';
+import { defaultPlayerPreferences } from './player-preferences';
 
 export function playbackPath(item: MediaItem, settings: PlaybackSettings = {}) {
   const params = new URLSearchParams({connectionId:item.connectionId || '',itemId:item.id,kind:item.type});
@@ -15,18 +15,10 @@ export function playbackPath(item: MediaItem, settings: PlaybackSettings = {}) {
 export async function resolvePlayback(item: MediaItem, settings: PlaybackSettings, signal: AbortSignal, defaults?: PlayerPreferences): Promise<Playback> {
   const preferences = defaults || await api<PlayerPreferences>('/player/preferences',undefined,undefined,signal).catch(() => { signal.throwIfAborted(); return defaultPlayerPreferences; });
   const effective = { ...settings };
-  if (item.providerType === 'plex' && !item.playbackUrl) {
-    if (effective.qualityId === undefined) effective.qualityId = item.type === 'audio' ? 'auto' : preferences.qualityId;
-    if (effective.audioTrackId === undefined && preferences.audioLanguage) {
-      const options = await api<PlaybackOptions>(`/playback/options?${new URLSearchParams({connectionId:item.connectionId || '',itemId:item.id,kind:item.type})}`,undefined,undefined,signal).catch(() => { signal.throwIfAborted(); return {audio:[]}; });
-      effective.audioTrackId = preferredLanguageTrack(options.audio,preferences.audioLanguage)?.id;
-    }
-  }
   let playback: Playback;
   if (!item.playbackUrl) playback = await api<Playback>(playbackPath(item,effective),undefined,undefined,signal);
   else {
-    const id = youtubeId(item.playbackUrl);
-    const resolver = /^\/api\/remote\/media\/remote-[a-f0-9-]+\/playback$/.test(item.playbackUrl) ? item.playbackUrl.slice(4) : item.playbackUrl.startsWith('/api/radio/stream/') ? item.playbackUrl.slice(4).replace('/radio/stream/','/radio/playback/') : id ? `/youtube/resolve/${id}` : item.playbackUrl.startsWith('/api/youtube/resolve/') ? item.playbackUrl.slice(4) : null;
+    const resolver = /^\/api\/remote\/media\/remote-[a-f0-9-]+\/playback$/.test(item.playbackUrl) ? item.playbackUrl.slice(4) : null;
     playback = resolver ? await api<Playback>(resolver,undefined,undefined,signal) : {url:item.playbackUrl,type:item.type==='audio'?'audio':/\.m3u8(?:[?#]|$)/i.test(item.playbackUrl)?'hls':'video',...(/\.ts(?:[?#]|$)/i.test(item.playbackUrl)?{streamKind:'continuous-ts' as const}:{})};
   }
   return {...playback,settings:effective,defaults:preferences};

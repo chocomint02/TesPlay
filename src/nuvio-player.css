@@ -1,0 +1,76 @@
+/* Full-screen player: picture first, controls float over it. */
+.player-modal:not(.rear-player) { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border-radius: 0; background: #000; overflow: hidden; }
+.player-modal:not(.rear-player)::backdrop { background: #000; }
+.player-modal:not(.rear-player) .player-shell { height: 100%; min-height: 0; }
+.player-modal:not(.rear-player) .video-stage { flex: 1; height: 100%; max-height: none; min-height: 0; aspect-ratio: auto; }
+.nuvio-player { height: 100%; background: #000; }
+.nuvio-player .tesplayer-picture { width: 100%; height: 100%; max-height: none; min-height: 0; aspect-ratio: auto; overflow: hidden; }
+.player-modal:not(.rear-player) .player-error { position: absolute; left: 50%; bottom: 32px; transform: translateX(-50%); z-index: 8; max-width: calc(100% - 32px); border-radius: 10px; }
+.player-loading-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .35; z-index: -1; }
+.player-floating-close { position: absolute !important; top: 16px; left: 16px; z-index: 6; color: #fff; }
+
+.nuvio-topbar { position: absolute; top: 0; left: 0; right: 0; z-index: 5; display: flex; align-items: center; gap: 12px; padding: 16px 20px 48px; background: linear-gradient(#000c, #0000); transition: opacity .18s; }
+.nuvio-player:not(.controls-visible) .nuvio-topbar { opacity: 0; pointer-events: none; }
+.nuvio-title { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.nuvio-title strong { font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nuvio-title small { font-size: 13px; color: #ffffffb3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.nuvio-player .tesplayer-overlay.nuvio-center { padding-bottom: 0; flex-direction: column; gap: 16px; }
+.nuvio-center-row { display: flex; align-items: center; gap: clamp(28px, 9vw, 96px); }
+.nuvio-skip { position: relative; display: grid; place-items: center; width: 60px; height: 60px; padding: 0; color: #fff; background: transparent; border: 0; border-radius: 50%; cursor: pointer; pointer-events: auto; }
+.nuvio-skip span { position: absolute; font-size: 11px; font-weight: 700; padding-top: 2px; }
+.nuvio-skip:hover { background: #ffffff14; }
+.nuvio-skip:disabled { opacity: .35; cursor: default; }
+
+.nuvio-actions { flex-wrap: wrap; justify-content: flex-end; }
+.nuvio-chip { display: inline-flex; align-items: center; gap: 6px; height: 36px; margin-left: 6px; padding: 0 12px; color: #fff; font: inherit; font-size: 12px; font-weight: 500; background: #ffffff17; border: 1px solid #ffffff24; border-radius: 18px; cursor: pointer; }
+.nuvio-chip:hover { background: #ffffff26; }
+.nuvio-chip.active, .nuvio-chip[aria-expanded=true] { color: #111; background: #fff; border-color: #fff; }
+.nuvio-chip:disabled { opacity: .4; cursor: default; }
+.nuvio-player .tesplayer-timeline > span { min-width: 44px; text-align: center; }
+
+.nuvio-panel { position: absolute; top: 0; right: 0; bottom: 0; z-index: 7; display: flex; flex-direction: column; gap: 14px; width: min(380px, 100%); padding: 20px; overflow: auto; overscroll-behavior: contain; background: #141416f2; backdrop-filter: blur(18px); border-left: 1px solid #ffffff14; animation: nuvio-panel-in .22s var(--ease); }
+.nuvio-panel > * { flex-shrink: 0; }
+.nuvio-panel .player-settings-heading { font-size: 16px; }
+.nuvio-panel-list { display: flex; flex-direction: column; gap: 6px; }
+.nuvio-panel-list .player-choice { width: 100%; min-height: 44px; justify-content: flex-start; text-align: left; }
+.nuvio-panel-list .player-choice[aria-pressed=true] { background: #fff; color: #111; border-color: #fff; font-weight: 600; }
+.nuvio-panel p { margin: 0; font-size: 13px; line-height: 1.5; color: #ffffffb3; }
+.nuvio-panel .text-button { color: #fff; text-align: left; padding: 8px 0; font-size: 13px; }
+.nuvio-panel-help { padding-top: 8px; border-top: 1px solid #ffffff14; }
+.nuvio-panel-episodes .episode-selector { width: 100%; }
+@keyframes nuvio-panel-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+.nuvio-up-next { position: absolute; right: 24px; bottom: calc(var(--player-controls-height, 120px) + 16px); z-index: 6; display: flex; gap: 12px; align-items: center; width: min(400px, calc(100% - 32px)); padding: 12px; background: #141416eb; border: 1px solid #ffffff1f; border-radius: 14px; backdrop-filter: blur(16px); animation: nuvio-panel-in .25s var(--ease); }
+.nuvio-player:not(.controls-visible) .nuvio-up-next { bottom: 24px; }
+.nuvio-up-next img { width: 120px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; flex: none; }
+.nuvio-up-next > div { display: grid; gap: 4px; min-width: 0; }
+.nuvio-up-next small { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: #ffffffa6; }
+.nuvio-up-next strong { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nuvio-up-next span { font-size: 12px; color: #ffffffb3; }
+.nuvio-up-next-actions { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+
+.nuvio-hold-speed { position: absolute; top: 24px; left: 50%; z-index: 6; display: flex; align-items: center; gap: 6px; padding: 8px 14px; transform: translateX(-50%); color: #fff; font-size: 13px; font-weight: 600; background: #000a; border-radius: 20px; pointer-events: none; }
+
+.nuvio-loading-screen { position: absolute; inset: 0; z-index: 1; background: #000; pointer-events: none; }
+.nuvio-loading-screen > img { width: 100%; height: 100%; object-fit: cover; opacity: .55; animation: nuvio-breathe 2.4s ease-in-out infinite alternate; }
+.nuvio-loading-title { position: absolute; left: 32px; right: 32px; bottom: 15%; display: grid; gap: 6px; text-shadow: 0 2px 12px #000; }
+.nuvio-loading-title strong { font-size: clamp(22px, 4vw, 42px); font-weight: 700; }
+.nuvio-loading-title span { font-size: 15px; color: #ffffffcc; }
+@keyframes nuvio-breathe { from { opacity: .45; } to { opacity: .65; } }
+@media (prefers-reduced-motion: reduce) { .nuvio-panel, .nuvio-up-next, .nuvio-loading-screen > img { animation: none; } }
+
+@media (max-width: 700px) {
+  .nuvio-topbar { padding: 10px 10px 36px; }
+  .nuvio-title strong { font-size: 15px; }
+  .nuvio-chip { width: 36px; padding: 0; justify-content: center; margin-left: 4px; }
+  .nuvio-chip span { display: none; }
+  .nuvio-player .tesplayer-volume { display: none !important; }
+  .nuvio-skip { width: 48px; height: 48px; }
+  .nuvio-up-next { right: 16px; }
+  .nuvio-up-next img { width: 88px; }
+}
+/* Base player styles position <small> as a button badge; titles and cards use normal flow. */
+.nuvio-title small, .nuvio-up-next small { position: static; bottom: auto; }
+/* Keep subtitles clear of the controls while they are shown. */
+.nuvio-player.controls-visible .tesplayer-captions.styled-captions { bottom: max(var(--caption-bottom, 8%), calc(var(--player-controls-height, 120px) + 12px)); }

@@ -1,5 +1,4 @@
 import { assertAllowed } from "./access.js";
-import { categoryLoaded } from './iptv-selection.js';
 import { cleanText, httpError, validateMediaItem } from "./security.js";
 export function createLibraryContext(store, { getProfileId, getConnection, validateTransientItem }) {
   const stars = (req) =>
@@ -18,13 +17,6 @@ export function createLibraryContext(store, { getProfileId, getConnection, valid
           !c.access.categories.includes(s.id)
         )
           return false;
-        if (
-          s.kind === "category" &&
-          c.type === "xtream" &&
-          c.access &&
-          !c.access.kinds.includes(s.id.split(":")[0])
-        )
-          return false;
         return true;
       } catch {
         return false;
@@ -36,15 +28,7 @@ export function createLibraryContext(store, { getProfileId, getConnection, valid
       const c = i.connectionId
         ? store.visibleConnection(req.user.id, i.connectionId)
         : null;
-      return {
-        ...i,
-        ...(c
-          ? {
-              providerType: c.type,
-              source: c.type === "youtube" ? "YouTube" : i.source,
-            }
-          : {}),
-      };
+      return { ...i, ...(c ? { providerType: c.type } : {}) };
     };
     return {
       ...state,
@@ -66,7 +50,6 @@ export function createLibraryContext(store, { getProfileId, getConnection, valid
     if (item.providerType === "remote-media") return validateTransientItem(req, item);
     if (item.connectionId) {
       const c = getConnection(req, item.connectionId);
-      if (!categoryLoaded(c, item)) throw httpError(403, 'This category is not loaded. Enable it in IPTV settings.');
       assertAllowed(c.access, item);
     } else if (req.user.role !== "owner")
       throw httpError(403, "Choose a title from a shared connection.");
@@ -126,38 +109,17 @@ export function registerLibraryRoutes(
     // them as library history entries that can no longer be opened.
     if (item.providerType === "remote-media") return res.json({ ok: true });
     store.saveProgress(getProfileId(req), item, seconds, duration);
-    let plexSyncError;
-    try {
-      await ctx.syncPlexProgress?.(
-        req,
-        item,
-        seconds,
-        duration,
-        req.body.state,
-      );
-    } catch {
-      plexSyncError =
-        "Saved in TesPlay, but Plex could not update. Check your Plex connection.";
-    }
-    res.json({ ok: true, ...(plexSyncError ? { plexSyncError } : {}) });
+    res.json({ ok: true });
   });
   app.post("/api/library/stars", (req, res) => {
     verifyProfile(req);
     const value = req.body;
-    if (!["category", "channel", "section"].includes(value?.kind))
-      throw httpError(400, "Choose a channel, library or category to star.");
+    if (value?.kind !== "category")
+      throw httpError(400, "Choose a catalog to star.");
     const c = ctx.getConnection(req, value.connectionId);
     const id = cleanText(value.id, "Star ID", 200),
       title = cleanText(value.title, "Star name", 200);
-    if (
-      value.kind === "channel" &&
-      (c.type !== "youtube" || !/^UC[A-Za-z0-9_-]{22}$/.test(id))
-    )
-      throw httpError(400, "Choose a YouTube channel.");
-    if (value.kind === "section" && c.type !== "plex")
-      throw httpError(400, "Choose a Plex library.");
-    if (value.kind === "category" && !["xtream", "m3u", "stremio"].includes(c.type))
-      throw httpError(400, "Choose an IPTV category.");
+    if (c.type !== "stremio") throw httpError(400, "Choose a Stremio catalog.");
     res.json({
       stars: store.toggleStar(getProfileId(req), {
         connectionId: c.id,
@@ -174,12 +136,6 @@ export function registerLibraryRoutes(
     if (item?.providerType === "remote-media") throw httpError(400, "Temporary videos cannot be saved to a playlist. Play them from your phone remote.");
     if (item && ["series", "folder"].includes(item.type))
       throw httpError(400, "Choose a playable title for your queue.");
-    if (
-      item?.connectionId &&
-      ctx.getConnection(req, item.connectionId).type === "youtube" &&
-      (item.type !== "video" || !/^[A-Za-z0-9_-]{11}$/.test(item.id))
-    )
-      throw httpError(400, "Choose a YouTube video for your playlist.");
     store.updateQueue(getProfileId(req), action, item);
     res.json({ queue: visibleLibrary(req).queue });
   });

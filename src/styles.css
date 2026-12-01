@@ -2697,3 +2697,4 @@ form {
 @media(max-width:600px) {
   .library-sidebar[aria-label='Plex libraries'] .sidebar-category { flex-shrink:0; }
 }
+.subtitle-timing{display:grid;gap:6px;padding:6px 0;border-top:1px solid #ffffff15}.subtitle-timing output{min-width:104px;font-variant-numeric:tabular-nums}.subtitle-timing p{color:#ffffffb3}.subtitle-timing .text-button{padding:0;font-size:12px}

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../server/index.js";
 import { createStore } from '../server/store.js';
+import { defaultPlayerPreferences } from '../server/player-preferences.js';
 import {
   encryptJSON,
   decryptJSON,
@@ -76,56 +77,33 @@ async function fixture(t, options = {}) {
 test("account settings accept partial boolean choices and reject invalid updates without changing saved values", async t => {
   const f = await fixture(t);
   const patch = body => f.request("/api/settings", {method: "PATCH", body});
-  assert.equal((await patch({preferences: {hideYouTubeShorts: true}})).status, 401);
+  assert.equal((await patch({preferences: {autoPlayNext: false}})).status, 401);
   await f.setup();
   const initial = (await f.request("/api/settings")).data;
   assert.deepEqual(initial.preferences, {autoPlayNext: true});
-  for (const [preferences, expected] of [
-    [{hideYouTubeShorts: true}, {autoPlayNext: true, hideYouTubeShorts: true}],
-    [{autoPlayNext: false}, {autoPlayNext: false, hideYouTubeShorts: true}],
-    [{hideYouTubeShorts: false}, {autoPlayNext: false, hideYouTubeShorts: false}],
-    [{autoPlayNext: true, hideYouTubeShorts: true}, {autoPlayNext: true, hideYouTubeShorts: true}],
-  ]) {
-    const response = await patch({preferences});
+  for (const value of [false, true, false]) {
+    const response = await patch({preferences: {autoPlayNext: value}});
     assert.equal(response.status, 200);
-    assert.deepEqual(response.data, {...initial, preferences: expected});
+    assert.deepEqual(response.data, {...initial, preferences: {autoPlayNext: value}});
   }
   const saved = (await f.request("/api/settings")).data;
   const invalid = [
     {}, {preferences: null}, {preferences: []}, {preferences: {}},
-    {preferences: {autoPlayNext: 1}}, {preferences: {hideYouTubeShorts: "false"}},
-    {preferences: {hideYouTubeShorts: null}},
-    {preferences: {hideYouTubeShorts: true, unknown: true}},
-    {preferences: {hideYouTubeShorts: true}, unknown: true},
-    ...[false, null, "true", 1].map(initializeYouTubeShorts => ({preferences: {hideYouTubeShorts: true}, initializeYouTubeShorts})),
-    {preferences: {autoPlayNext: true}, initializeYouTubeShorts: true},
-    {preferences: {autoPlayNext: true, hideYouTubeShorts: false}, initializeYouTubeShorts: true},
+    {preferences: {autoPlayNext: 1}}, {preferences: {autoPlayNext: "false"}},
+    {preferences: {autoPlayNext: null}},
+    {preferences: {autoPlayNext: true, unknown: true}},
+    {preferences: {autoPlayNext: true}, unknown: true},
+    {preferences: {hideYouTubeShorts: true}},
   ];
   for (const body of invalid) {
     assert.equal((await patch(body)).status, 400, JSON.stringify(body));
     assert.deepEqual((await f.request("/api/settings")).data, saved);
   }
   assert.equal((await f.request("/api/settings", {
-    method: "PATCH", body: {preferences: {hideYouTubeShorts: false}},
+    method: "PATCH", body: {preferences: {autoPlayNext: true}},
     headers: {origin: "https://untrusted.example"},
   })).status, 403);
   assert.deepEqual((await f.request("/api/settings")).data, saved);
-});
-
-test("legacy Shorts initialization confirms one saved choice across competing browsers and preserves explicit false", async t => {
-  const f = await fixture(t);
-  await f.setup();
-  const initialize = hideYouTubeShorts => f.request("/api/settings", {
-    method: "PATCH", body: {preferences: {hideYouTubeShorts}, initializeYouTubeShorts: true},
-  });
-  const results = await Promise.all([initialize(true), initialize(false)]);
-  for (const result of results) assert.equal(result.status, 200);
-  assert.deepEqual(results[0].data.preferences, results[1].data.preferences);
-  assert.equal(typeof results[0].data.preferences.hideYouTubeShorts, "boolean");
-  assert.equal(results[0].data.preferences.autoPlayNext, true);
-  await f.request("/api/settings", {method: "PATCH", body: {preferences: {autoPlayNext: false, hideYouTubeShorts: false}}});
-  assert.deepEqual((await initialize(true)).data.preferences, {autoPlayNext: false, hideYouTubeShorts: false});
-  assert.deepEqual((await f.request("/api/settings")).data.preferences, {autoPlayNext: false, hideYouTubeShorts: false});
 });
 
 test("opt-in screen checks record only display readings and reject invalid or cross-site reports", async t => {
@@ -268,58 +246,22 @@ test("cross-origin JSON and form mutations fail; HTTPS produces secure cookies",
 test("credentials remain encrypted and connection writes preserve existing secrets", async (t) => {
   const f = await fixture(t);
   const signedIn = await f.setup();
-  const result = await f.request("/api/connections", {
-    method: "POST",
-    body: {
-      type: "xtream",
-      name: "Home IPTV",
-      config: {
-        url: "https://media.example.com",
-        username: "private-user",
-        password: "super-private-password",
-      },
-    },
-  });
-  assert.equal(result.status, 201);
-  const connection = result.data.connection;
-  assert.equal(connection.config, undefined);
-  assert.equal(
-    JSON.stringify(result.data).includes("super-private-password"),
-    false,
-  );
+  const config = { authKey: "super-private-auth-key", addons: [] };
+  const connection = f.store.saveConnection(signedIn.data.user.id, { type: "stremio", name: "My addons", config });
+  const listed = await f.request("/api/connections");
+  assert.equal(JSON.stringify(listed.data).includes("super-private-auth-key"), false);
   const encrypted = f.store.db
     .prepare("SELECT encrypted_config FROM connections WHERE id=?")
     .get(connection.id).encrypted_config;
-  assert.equal(encrypted.includes("super-private-password"), false);
-  assert.equal(
-    f.store.getConnection(signedIn.data.user.id, connection.id).config.password,
-    "super-private-password",
-  );
-  assert.throws(() => f.store.getConnection("other-account", connection.id), {
-    status: 404,
-  });
-  const updated = await f.request(`/api/connections/${connection.id}`, {
-    method: "PUT",
-    body: { name: "Renamed", config: { username: "updated-user" } },
-  });
+  assert.equal(encrypted.includes("super-private-auth-key"), false);
+  assert.deepEqual(f.store.getConnection(signedIn.data.user.id, connection.id).config, config);
+  assert.throws(() => f.store.getConnection("other-account", connection.id), { status: 404 });
+  const updated = await f.request(`/api/connections/${connection.id}`, { method: "PUT", body: { name: "Renamed" } });
   assert.equal(updated.status, 200);
-  assert.equal(
-    f.store.getConnection(signedIn.data.user.id, connection.id).config.password,
-    "super-private-password",
-  );
-  assert.equal(
-    f.store.getConnection(signedIn.data.user.id, connection.id).config.username,
-    "updated-user",
-  );
-  assert.equal(
-    (
-      await f.request("/api/connections", {
-        method: "POST",
-        body: { type: "unknown", config: {} },
-      })
-    ).status,
-    400,
-  );
+  assert.equal(JSON.stringify(updated.data).includes("super-private-auth-key"), false);
+  assert.deepEqual(f.store.getConnection(signedIn.data.user.id, connection.id).config, config);
+  for (const type of ["unknown", "xtream", "plex", "youtube"])
+    assert.equal((await f.request("/api/connections", { method: "POST", body: { type, config: {} } })).status, 400, type);
   const key = await readFile(join(f.dataDir, "encryption.key"));
   assert.equal(key.length, 32);
 });
@@ -514,9 +456,9 @@ test("saved account, session, credentials and profile progress survive a server 
   const token = "long-session-token-for-persistence-testing";
   const session = store.createSession(owner.id, token);
   const connection = store.saveConnection(owner.id, {
-    type: "plex",
-    name: "My Plex",
-    config: { token: "persistent-private-token" },
+    type: "stremio",
+    name: "My addons",
+    config: { authKey: "persistent-private-token", addons: [] },
   });
   store.saveProgress(session.profileId, item, 120, 900);
   const artwork = {
@@ -534,88 +476,12 @@ test("saved account, session, credentials and profile progress survive a server 
   assert.deepEqual(store.openMedia(sealedArtwork), artwork);
   assert.equal(store.getSession(token).user.id, owner.id);
   assert.equal(
-    store.getConnection(owner.id, connection.id).config.token,
+    store.getConnection(owner.id, connection.id).config.authKey,
     "persistent-private-token",
   );
   assert.equal(store.libraryState(session.profileId).progress[0].seconds, 120);
   store.db.prepare("UPDATE sessions SET expires_at=0").run();
   assert.equal(store.getSession(token), null);
-});
-
-test("M3U imports accept large playlists while enforcing content and ordinary settings limits", async (t) => {
-  const f = await fixture(t);
-  const signedIn = await f.setup();
-  const playlist =
-    "#EXTM3U\n" +
-    Array.from(
-      { length: 2000 },
-      (_, n) => `#EXTINF:-1,Channel ${n}\nhttps://streams.example/${n}.m3u8\n`,
-    ).join("");
-  assert.ok(Buffer.byteLength(playlist) > 64 * 1024);
-  const saved = await f.request("/api/connections", {
-    method: "POST",
-    body: {
-      type: "m3u",
-      name: "Large playlist",
-      config: { content: playlist },
-    },
-  });
-  assert.equal(saved.status, 201);
-  assert.equal(
-    f.store.getConnection(signedIn.data.user.id, saved.data.connection.id)
-      .config.content,
-    playlist,
-  );
-  const excessive = "x".repeat(20 * 1024 * 1024 + 1);
-  assert.equal(
-    (
-      await f.request("/api/connections", {
-        method: "POST",
-        body: { type: "m3u", config: { content: excessive } },
-      })
-    ).status,
-    400,
-  );
-  assert.equal(
-    (
-      await f.request("/api/connections", {
-        method: "POST",
-        body: { type: "plex", config: { content: playlist } },
-      })
-    ).status,
-    400,
-  );
-  assert.equal(
-    (
-      await f.request("/api/connections", {
-        method: "POST",
-        body: {
-          type: "m3u",
-          config: { content: "#EXTM3U", other: "x".repeat(24001) },
-        },
-      })
-    ).status,
-    400,
-  );
-  assert.equal(
-    (
-      await f.request("/api/connections", {
-        method: "POST",
-        noCookie: true,
-        body: { type: "m3u", config: { content: playlist } },
-      })
-    ).status,
-    401,
-  );
-  assert.equal(
-    (
-      await f.request("/api/profiles", {
-        method: "POST",
-        body: { name: "x".repeat(70 * 1024) },
-      })
-    ).status,
-    413,
-  );
 });
 
 test("blank setup token configuration generates a secret and never permits tokenless setup", async (t) => {
@@ -730,13 +596,17 @@ test('Cinema telemetry belongs to the paired screen and only exposes display fie
   assert.equal((await f.request('/api/remote/state',{method:'POST',body:{...body,state:{...state,fullscreenLocked:'yes'}},headers:{cookie:hostCookie}})).status,400);
   assert.equal((await f.request('/api/remote/state',{method:'POST',body:{...body,state:{...state,volume:2}},headers:{cookie:hostCookie}})).status,400);
   assert.equal((await f.request('/api/remote/state',{method:'POST',body:{...body,state:{...state,playbackRate:0}},headers:{cookie:hostCookie}})).status,400);
+  assert.equal((await f.request(`/api/remote/state?roomId=${pair.roomId}`)).data.state.subtitleDelaySeconds,0);
+  assert.equal((await f.request('/api/remote/state',{method:'POST',body:{...body,state:{...state,subtitleDelaySeconds:-1.5}},headers:{cookie:hostCookie}})).status,200);
+  assert.equal((await f.request(`/api/remote/state?roomId=${pair.roomId}`)).data.state.subtitleDelaySeconds,-1.5);
+  assert.equal((await f.request('/api/remote/state',{method:'POST',body:{...body,state:{...state,subtitleDelaySeconds:120}},headers:{cookie:hostCookie}})).status,400);
   assert.equal((await f.request(`/api/remote/state?roomId=${pair.roomId}`,{noCookie:true})).status,401);
   const forbiddenEvents=await f.request(`/api/remote/events?roomId=${pair.roomId}`);assert.equal(forbiddenEvents.status,403);
-  for(const [command,value] of [['seek-to',45],['mute',1],['rate',1.5],['captions',undefined],['queue-changed',undefined]]){
+  for(const [command,value] of [['seek-to',45],['mute',1],['rate',1.5],['captions',undefined],['subtitle-delay',-2.5],['queue-changed',undefined]]){
     assert.equal((await f.request('/api/remote/command',{method:'POST',body:{roomId:pair.roomId,command,value}})).status,200);
     const event=new TextDecoder().decode((await reader.read()).value);assert.match(event,new RegExp(`"command":"${command}"`));
   }
-  for(const [command,value] of [['seek-to',-1],['mute',2],['rate',3]])assert.equal((await f.request('/api/remote/command',{method:'POST',body:{roomId:pair.roomId,command,value}})).status,400);
+  for(const [command,value] of [['seek-to',-1],['mute',2],['rate',3],['subtitle-delay',61],['subtitle-delay','soon']])assert.equal((await f.request('/api/remote/command',{method:'POST',body:{roomId:pair.roomId,command,value}})).status,400);
   controller.abort();await reader.cancel().catch(()=>{});
   await new Promise(resolve=>setTimeout(resolve,30));
   assert.equal((await f.request(`/api/remote/state?roomId=${pair.roomId}`)).data.online,false);
@@ -760,10 +630,10 @@ test('signup validates and saves playback defaults, and settings updates preserv
   const defaults={audioLanguage:'nl',subtitleLanguage:'en',subtitlesEnabled:true,qualityId:'720p'};
   const created=await f.request('/api/auth/setup',{method:'POST',body:{...body,playbackDefaults:defaults}});
   assert.equal(created.status,201);
-  assert.deepEqual((await f.request('/api/player/preferences')).data,defaults);
+  assert.deepEqual((await f.request('/api/player/preferences')).data,{...defaultPlayerPreferences,...defaults});
   assert.equal((await f.request('/api/player/preferences',{method:'PATCH',body:{qualityId:'1080p'}})).status,200);
   assert.equal((await f.request('/api/player/preferences',{method:'PATCH',body:{subtitleLanguage:'nl',subtitlesEnabled:false}})).status,200);
-  const expected={...defaults,qualityId:'1080p',subtitleLanguage:'nl',subtitlesEnabled:false};
+  const expected={...defaultPlayerPreferences,...defaults,qualityId:'1080p',subtitleLanguage:'nl',subtitlesEnabled:false};
   assert.deepEqual((await f.request('/api/player/preferences')).data,expected);
   for(const invalid of [{},{qualityId:'4k'},{audioLanguage:12},{subtitlesEnabled:'true'},{subtitleLanguage:'bad language'},{unknown:true},[]])
     assert.equal((await f.request('/api/player/preferences',{method:'PATCH',body:invalid})).status,400);

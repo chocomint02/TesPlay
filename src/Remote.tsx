@@ -1,10 +1,8 @@
-import { filterLibraryForYouTubeVisibility } from "./youtube-visibility";
 import {
   lazy,
   Suspense,
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -23,6 +21,7 @@ import {
   Film,
   X,
   Plus,
+  Minus,
   Smartphone,
   Link,
   Copy,
@@ -34,6 +33,7 @@ import { Brand, Busy, Modal } from "./components";
 import { beginPlaybackGesture } from "./playback-audio";
 import LiveIndicator from "./LiveIndicator";
 import QrCode, { isLocalOnlyUrl } from "./QrCode";
+import { formatSubtitleDelay, stepSubtitleDelay } from "./subtitle-delay";
 export function PairRemote({
   onClose,
   onReady,
@@ -156,7 +156,6 @@ export default function Remote({
   setRoom,
   connections,
   library: rawLibrary,
-  hideYouTubeShorts = false,
   onOpen,
   onFavorite,
   onStar,
@@ -177,7 +176,6 @@ export default function Remote({
   setRoom: (value: string) => void;
   connections: Connection[];
   library: Library;
-  hideYouTubeShorts?: boolean;
   onOpen: (item: MediaItem) => void;
   onFavorite: (item: MediaItem) => void;
   onStar: (value: Starred) => void;
@@ -186,15 +184,7 @@ export default function Remote({
   onClearQueue: () => Promise<unknown>;
   onReloadLibrary: () => Promise<unknown>;
 }) {
-  const library = useMemo(
-    () =>
-      filterLibraryForYouTubeVisibility(
-        rawLibrary,
-        hideYouTubeShorts,
-        connections,
-      ),
-    [rawLibrary, hideYouTubeShorts, connections],
-  );
+  const library = rawLibrary;
   const connected = useCallback(
     (value: Auth, roomId: string) => {
       onAuth(value);
@@ -223,6 +213,8 @@ export default function Remote({
     [busy, setBusy] = useState(false);
   const [scrub, setScrub] = useState<number | null>(null),
     [volume, setVolume] = useState<number | null>(null);
+  // Last value sent, so quick repeated taps build on it before the screen reports back.
+  const [pendingDelay, setPendingDelay] = useState<number | null>(null);
   const scrubRef = useRef<number | null>(null),
     volumeRef = useRef<number | null>(null);
   const reportedVolume = state?.volume;
@@ -285,6 +277,12 @@ export default function Remote({
     setScrub(null);
     setVolume(null);
   }, [state?.item?.id, state?.item?.connectionId, room]);
+  useEffect(() => setPendingDelay(null), [state?.subtitleDelaySeconds, state?.item?.id]);
+  const subtitleDelay = pendingDelay ?? state?.subtitleDelaySeconds ?? 0;
+  function changeSubtitleDelay(next: number) {
+    setPendingDelay(next);
+    void send("subtitle-delay", next);
+  }
   async function send(command: string, value?: number) {
     setError("");
     setBusy(true);
@@ -463,14 +461,9 @@ export default function Remote({
                 <RemoteLibrary
                   connections={connections}
                   library={rawLibrary}
-                  hideYouTubeShorts={hideYouTubeShorts}
                   onOpen={open}
                   onFavorite={onFavorite}
                   onStar={onStar}
-                  onClearQueue={() => void queueAction(onClearQueue, true)}
-                  onRemoveQueue={(item) =>
-                    void queueAction(() => onRemoveQueue(item), true)
-                  }
                 />
               </Suspense>
             </div>
@@ -805,6 +798,39 @@ export default function Remote({
                 ))}
               </select>
             </label>
+            <div className="cinema-subtitle-timing">
+              <span>Subtitle timing</span>
+              <div className="cinema-stepper">
+                <button
+                  aria-label="Show subtitles earlier"
+                  disabled={!active || !state?.subtitlesEnabled}
+                  onClick={() => changeSubtitleDelay(stepSubtitleDelay(subtitleDelay, -1))}
+                >
+                  <Minus size={16} />
+                </button>
+                <output aria-live="polite">
+                  {state?.subtitlesEnabled ? formatSubtitleDelay(subtitleDelay) : "Subtitles off"}
+                </output>
+                <button
+                  aria-label="Show subtitles later"
+                  disabled={!active || !state?.subtitlesEnabled}
+                  onClick={() => changeSubtitleDelay(stepSubtitleDelay(subtitleDelay, 1))}
+                >
+                  <Plus size={16} />
+                </button>
+              </div>
+            </div>
+            {state?.subtitlesEnabled && (
+              <p className="cinema-subtitle-hint">
+                {subtitleDelay !== 0 ? (
+                  <button className="text-button" onClick={() => changeSubtitleDelay(0)}>
+                    Reset subtitle timing
+                  </button>
+                ) : (
+                  "If subtitles appear after the speech, choose −."
+                )}
+              </p>
+            )}
             <button
               className="text-button"
               onClick={() =>

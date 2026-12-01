@@ -46,6 +46,29 @@ export function stremioSupports(addon, resource, type, id) {
   });
 }
 
+// OpenSubtitles uses a few codes outside ISO 639 for regional variants.
+const subtitleLanguageAliases = { pob: 'pt-BR', pom: 'pt-MZ', spl: 'es-419', spn: 'es-ES', zht: 'zh-Hant', zhs: 'zh-Hans', ze: 'Chinese bilingual', zhe: 'Chinese bilingual' };
+const languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
+export function subtitleLanguageName(code) {
+  const raw = typeof code === 'string' ? code.trim() : '';
+  if (!raw) return 'Subtitles';
+  const alias = subtitleLanguageAliases[raw.toLowerCase()] || raw;
+  if (!/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(alias)) return text(alias, 50);
+  try { return text(languageNames.of(alias) || raw, 50); } catch { return text(raw, 50); }
+}
+// Subtitle addons often return several files per language, each timed for a different release.
+// Number repeated languages so each entry can be told apart and tried in turn.
+export function labelSubtitles(tracks) {
+  const names = tracks.map(track => subtitleLanguageName(track.language));
+  const totals = names.reduce((counts, name) => counts.set(name, (counts.get(name) || 0) + 1), new Map());
+  const seen = new Map();
+  return tracks.map((track, index) => {
+    const name = names[index], count = (seen.get(name) || 0) + 1;
+    seen.set(name, count);
+    return { ...track, label: totals.get(name) > 1 ? `${name} ${count}` : name };
+  });
+}
+
 export function stremioIdentity(type, metaId, videoId = null) {
   return encode([type, metaId, videoId]);
 }
@@ -86,7 +109,7 @@ export function stremioStreamReason(stream) {
     try { validateRemoteUrl(stream.url); return ''; } catch { return 'This source does not provide a supported HTTP video link.'; }
   }
   if (stream.infoHash) return 'This is a torrent source. Use an addon configured to return a direct streaming link.';
-  if (stream.ytId) return 'Use the YouTube connection for this source.';
+  if (stream.ytId) return 'This is a YouTube source, which TesPlay does not play.';
   if (stream.externalUrl) return 'This source opens another website and cannot play in TesPlay.';
   return 'This source does not provide a supported video link.';
 }
@@ -396,13 +419,20 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
     }));
     const subtitleSignal = AbortSignal.timeout(5000);
     const subtitleResults = await pool(subtitleAddons, async addon => list((await fetchAddon(resourceUrl(addon, 'subtitles', id.type, id.videoId, extras), { signal: subtitleSignal })).subtitles));
-    const subtitles = [...list(stream.subtitles), ...subtitleResults.flatMap(r => r.value || [])].slice(0, 100).flatMap(s => {
+    const seenSubtitles = new Set();
+    const subtitles = labelSubtitles([...list(stream.subtitles), ...subtitleResults.flatMap(r => r.value || [])].slice(0, 100).flatMap(s => {
       try {
-        if (typeof s.url !== 'string' || !/\.(srt|vtt)(?:[?#]|$)/i.test(s.url)) return [];
-        const target = validateRemoteUrl(s.url).toString();
-        return [{ id: hash(target), label: text(s.lang || 'Subtitles', 50), language: text(s.lang, 20), url: ctx.media.register(req, c, { url: target, kind: 'subtitle', access: { type: id.type, contentKind: id.type } }) }];
+        if (typeof s.url !== 'string') return [];
+        // OpenSubtitles v3 and similar addons serve SRT from extensionless paths; reject only other explicit formats.
+        const ext = /\.([a-z0-9]{1,5})$/i.exec(new URL(s.url).pathname.split('/').pop() || '')?.[1]?.toLowerCase();
+        if (ext && !['srt', 'vtt'].includes(ext)) return [];
+        const target = validateRemoteUrl(s.url).toString(), trackId = hash(target);
+        // Addons can repeat a file; duplicate track IDs would make the entries indistinguishable in the player.
+        if (seenSubtitles.has(trackId)) return [];
+        seenSubtitles.add(trackId);
+        return [{ id: trackId, language: text(s.lang, 20), url: ctx.media.register(req, c, { url: target, kind: 'subtitle', language: text(s.lang, 20), access: { type: id.type, contentKind: id.type } }) }];
       } catch { return []; }
-    });
+    }));
     res.json({ provider: 'stremio', url, type: hls ? 'hls' : 'video', streamKind: 'direct-file', subtitles, sourceId: selected.id, message: selected.addon.manifest.name });
   }));
 }

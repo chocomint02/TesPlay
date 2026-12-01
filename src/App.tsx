@@ -9,7 +9,6 @@ import {
   useState,
 } from "react";
 import {
-  Play,
   Plus,
   Check,
   Search,
@@ -32,7 +31,6 @@ import type {
 } from "./types";
 import useProfileLibrary from "./useProfileLibrary";
 import useAccountPreferences from "./useAccountPreferences";
-import { filterLibraryForYouTubeVisibility, filterYouTubeItems, visibleQueueNeighbors } from "./youtube-visibility";
 import type { LibraryIdentity } from "./profile-library";
 import { episodesPath, type EpisodeCatalog } from "./episodes";
 import { itemKey } from "./types";
@@ -48,7 +46,6 @@ const RearScreen=lazy(()=>import("./RearScreen"));
 const StremioSourcesDialog = lazy(() => import("./StremioSourcesDialog"));
 const MediaDetails = lazy(() => import("./MediaDetails"));
 const Player = lazy(() => import("./Player"));
-const YouTubeHub = lazy(() => import("./YouTube"));
 const Home = lazy(() => import("./Home"));
 const LibraryBrowser = lazy(() => import("./LibraryBrowser"));
 const GlobalSearch=lazy(()=>import("./GlobalSearch"));
@@ -57,12 +54,10 @@ const SettingsDashboard = lazy(() => import("./SettingsDashboard"));
 const HISTORY_PAGE_SIZE = 20;
 type View =
   | "home"
-  | "live"
   | "movies"
   | "series"
   | "list"
   | "history"
-  | "apps"
   | "connections"
   | "settings"
   | "remote"
@@ -74,12 +69,10 @@ function initialView(): View {
   return (
     [
       "home",
-      "live",
       "movies",
       "series",
       "list",
       "history",
-      "apps",
       "connections",
       "settings",
       "remote",
@@ -141,17 +134,10 @@ export default function App() {
   const [connectionsReady, setConnectionsReady] = useState(false), [connectionsError, setConnectionsError] = useState("");
   const activeLibraryRef=useRef("");
   activeLibraryRef.current=`${auth?.user?.id||""}:${auth?.activeProfileId||""}`;
-  const [epg, setEpg] = useState<
-      | { title: string; start: string; end: string; description?: string }[]
-      | null
-    >(null),
-    [epgItem, setEpgItem] = useState<MediaItem | null>(null),
-    [epgError, setEpgError] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const signedIn = !!auth?.user && (!rearScreen || auth?.scope!=='remote');
   const [browseCategory,setBrowseCategory]=useState('');
   const [browseParent,setBrowseParent] = useState<MediaItem|undefined>();
-  const [youtubeChannel,setYouTubeChannel] = useState<{id:string;title:string}|undefined>();
   const activeProfile = auth?.profiles?.find(
     (p) => p.id === auth.activeProfileId,
   );
@@ -162,15 +148,13 @@ export default function App() {
     canWrite: auth?.scope !== 'remote',
     onError: onPreferencesError,
   });
-  // Avoid briefly showing hidden videos while this account's choice is loading.
-  const hideYouTubeShorts = !!auth?.user && (!preferencesReady || !!preferences.hideYouTubeShorts);
   const { library: rawLibrary, libraryIdentity, loadLibrary, favorite, star, updateQueue, saveLibraryProgress } = useProfileLibrary({
     userId: auth?.user?.id,
     profileId: auth?.activeProfileId,
     connections,
     onToast: showToast,
   });
-  const library = useMemo(() => filterLibraryForYouTubeVisibility(rawLibrary, hideYouTubeShorts, connections), [rawLibrary, hideYouTubeShorts, connections]);
+  const library = rawLibrary;
   useEffect(() => {
     setHistoryLimit(HISTORY_PAGE_SIZE);
   }, [view, libraryIdentity]);
@@ -274,8 +258,6 @@ export default function App() {
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
   }, [signedIn, loadLibrary, reloadAuth, reloadPreferences]);
-  const plexConnectionKey=connections.filter(c=>c.type==='plex').map(c=>c.id).join(',');
-  useEffect(()=>{if(signedIn&&plexConnectionKey)void loadLibrary().catch(()=>{});},[signedIn,plexConnectionKey,auth?.activeProfileId,loadLibrary]);
   useEffect(() => {
     setNextEpisode(undefined);setPreviousEpisode(undefined);setSeriesEpisodes([]);setEpisodesError('');setEpisodesLoading(false);
     if (!signedIn || player?.type !== "episode" || !player.connectionId) return;
@@ -289,9 +271,6 @@ export default function App() {
   },[signedIn,player?.id,player?.connectionId,player?.type]);
   async function updateAutoplay(autoPlayNext: boolean) {
     await updatePreferences({ autoPlayNext });
-  }
-  async function updateYouTubeShorts(hideYouTubeShorts: boolean) {
-    await updatePreferences({ hideYouTubeShorts });
   }
   useEffect(() => {
     const id = setTimeout(() => {
@@ -369,7 +348,6 @@ export default function App() {
   function navigate(next: View) {
     if(signedIn && ['history','list'].includes(next))void loadLibrary().catch(e=>showToast(errorMessage(e)));
     setBrowseParent(undefined);
-    if(next === "apps") setYouTubeChannel(undefined);
     setView(next);
     const params = new URLSearchParams(location.search);
     params.set("view", next);
@@ -414,7 +392,7 @@ export default function App() {
     );
   }
   function browse(c: Connection) {
-    setBrowseParent(undefined); setYouTubeChannel(undefined);setBrowseCategory('');
+    setBrowseParent(undefined);setBrowseCategory('');
     setSelectedConnection(c);
 
 
@@ -422,7 +400,7 @@ export default function App() {
 
 
     setSearch("");
-    setView(c.type === "youtube" ? "apps" : "catalog");
+    setView("catalog");
     window.scrollTo({ top: 0 });
   }
   function connect(type?: string) {
@@ -446,7 +424,6 @@ export default function App() {
   function inspect(item:MediaItem) {seriesOpenRequest.current?.abort();setDetails(item);}
   function open(item: MediaItem, settings:PlaybackSettings = {}) {
     seriesOpenRequest.current?.abort();
-    if(item.unavailable) { showToast("This Watchlist title is not available on your Plex server."); return; }
     if(item.type==='series') {
       if(!rearScreen)beginPlaybackGesture();
       const controller=new AbortController(),identity=activeLibraryRef.current;seriesOpenRequest.current=controller;
@@ -480,28 +457,8 @@ export default function App() {
     setPlayerSettings(settings);
     setPlayer(item);
   }
-  async function guide(item: MediaItem) {
-    setEpgItem(item);
-    setEpg(null);
-    setEpgError("");
-    try {
-      const r = await api<{
-        programs: {
-          title: string;
-          start: string;
-          end: string;
-          description?: string;
-        }[];
-      }>(
-        `/epg?connectionId=${encodeURIComponent(item.connectionId || "")}&itemId=${encodeURIComponent(item.id)}`,
-      );
-      setEpg(r.programs);
-    } catch (e) {
-      setEpgError(errorMessage(e));
-    }
-  }
   const filter = (items: MediaItem[]) => {
-    const visible = filterYouTubeItems(items, hideYouTubeShorts, connections, rawLibrary.progress);
+    const visible = items;
     return query
       ? visible.filter((i) =>
           `${i.title} ${i.source} ${i.categoryLabel || i.category || ""}`
@@ -516,7 +473,7 @@ export default function App() {
   };
   const cards = (items: MediaItem[]) => (
     <div className="catalog-grid">
-      {filterYouTubeItems(items, hideYouTubeShorts, connections, rawLibrary.progress).map((item) => (
+      {items.map((item) => (
         <div key={itemKey(item)}>
           <Card
             item={item}
@@ -525,30 +482,22 @@ export default function App() {
             saved={favorites.has(itemKey(item))}
             progress={progressFor(item)}
           />
-          {item.type === "live" &&
-            item.connectionId &&
-            connections.find((c) => c.id === item.connectionId)?.type ===
-              "xtream" && (
-              <button
-                className="text-button program-button"
-                onClick={() => guide(item)}
-              >
-                <Clock size={14} /> Program guide
-              </button>
-            )}
         </div>
       ))}
     </div>
   );
   const stremioPicker = stremioTitle && <Suspense fallback={<Busy label="Finding Stremio sources…"/>}><StremioSourcesDialog key={itemKey(stremioTitle)} item={stremioTitle} onClose={()=>setStremioTitle(null)} onPlay={sourceId=>{const item=stremioTitle;setStremioTitle(null);open(item,{sourceId});}}/></Suspense>;
-  const queueNavigation = player ? visibleQueueNeighbors(rawLibrary.queue || [], player, hideYouTubeShorts, connections, rawLibrary.progress) : null;
+  const queueNavigation = (() => {
+    if (!player) return null;
+    const queue = rawLibrary.queue || [], index = queue.findIndex(item => itemKey(item) === itemKey(player));
+    return index < 0 ? { inQueue: false } : { inQueue: true, previous: queue[index - 1], next: queue[index + 1] };
+  })();
   const playerView=player&&<Suspense fallback={rearScreen?<div className="rear-opening-player"><Busy label="Opening player"/></div>:<Busy label="Opening player"/>}>
     <Player key={rearScreen?`${playerProfileId}:remote:${remoteLoadId}`:playerProfileId||"player"}
       item={player} remoteOnly={rearScreen} settings={playerSettings}
       episodes={seriesEpisodes} episodesLoading={episodesLoading} episodesError={episodesError}
       previous={preferencesReady ? (queueNavigation?.inQueue ? queueNavigation.previous : previousEpisode) : undefined}
       resume={(()=>{const saved=rawLibrary.progress.find(p=>itemKey(p.item)===itemKey(player));return saved&&saved.duration>0&&saved.seconds/saved.duration<.97?saved.seconds:0;})()}
-      canTranscode={connections.some(c=>c.id===player.connectionId&&c.type==="plex")}
       onClose={()=>{setPlayer(null);if(!rearScreen)closePlaybackAudio();}}
       onRemoteState={state=>{remoteSnapshot.current={key:itemKey(player),state};}}
       onProgress={saveProgress}
@@ -601,7 +550,7 @@ export default function App() {
         }}
       />
     );
-  if(remoteMode)return <><Remote hideYouTubeShorts={hideYouTubeShorts} key={auth.activeProfileId} auth={auth} onAuth={setAuth} onExit={exitRemote} onSessionLost={reloadAuth} room={activeRemoteRoom} setRoom={setControllerRoom} connections={connections} library={rawLibrary} onOpen={open} onFavorite={favorite} onStar={star} onAddQueue={item=>updateQueue('add',item)} onClearQueue={()=>updateQueue('clear')} onRemoveQueue={item=>updateQueue('remove',item)} onReloadLibrary={loadLibrary}/>{stremioPicker}{toast&&<div className="toast" role="status">{toast}</div>}</>;
+  if(remoteMode)return <><Remote key={auth.activeProfileId} auth={auth} onAuth={setAuth} onExit={exitRemote} onSessionLost={reloadAuth} room={activeRemoteRoom} setRoom={setControllerRoom} connections={connections} library={rawLibrary} onOpen={open} onFavorite={favorite} onStar={star} onAddQueue={item=>updateQueue('add',item)} onClearQueue={()=>updateQueue('clear')} onRemoveQueue={item=>updateQueue('remove',item)} onReloadLibrary={loadLibrary}/>{stremioPicker}{toast&&<div className="toast" role="status">{toast}</div>}</>;
   return (
     <MediaDetailsContext.Provider value={{onDetails:inspect,onPlay:open}}><div className="app-shell" data-navigation-overlay={view === "home" && !searchOpen && !controllerRoom}>
       {controllerRoom&&<div className="remote-casting-bar" role="status"><Smartphone size={16}/><span>Select a video to play on your paired screen</span><button className="text-button" onClick={()=>navigate('remote')}>Controls</button><button className="text-button" onClick={()=>setControllerRoom('')}>Disconnect</button></div>}
@@ -631,17 +580,16 @@ export default function App() {
         </div>
       )}
       <main>
-        {searchOpen&&query&&<Suspense fallback={<Busy label="Searching your libraries…"/>}><GlobalSearch hideYouTubeShorts={hideYouTubeShorts} key={auth.activeProfileId} query={query} connections={connections} library={rawLibrary} onOpen={open} onFavorite={favorite} onChannel={(c,channel)=>{browse(c);setYouTubeChannel(channel);setSearchOpen(false);setSearch('');setQuery('');}}/></Suspense>}
+        {searchOpen&&query&&<Suspense fallback={<Busy label="Searching your libraries…"/>}><GlobalSearch key={auth.activeProfileId} query={query} connections={connections} library={rawLibrary} onOpen={open} onFavorite={favorite}/></Suspense>}
         <div hidden={searchOpen&&!!query}>
         {view === "home" && (
           <Suspense fallback={<Busy label="Loading your home…" />}>
-            <Home hideYouTubeShorts={hideYouTubeShorts} cacheIdentity={`${auth.user.id}:${auth.activeProfileId}`} key={auth?.activeProfileId || "preview"} connections={connections} library={rawLibrary} signedIn={signedIn} query={query} connectionsReady={connectionsReady} connectionsError={connectionsError} onReloadConnections={reloadConnections} canManage={auth.user.canManageConnections ?? auth.user.role === "owner"}
+            <Home cacheIdentity={`${auth.user.id}:${auth.activeProfileId}`} key={auth?.activeProfileId || "preview"} connections={connections} library={rawLibrary} signedIn={signedIn} query={query} connectionsReady={connectionsReady} connectionsError={connectionsError} onReloadConnections={reloadConnections} canManage={auth.user.canManageConnections ?? auth.user.role === "owner"}
               onOpen={open} onFavorite={favorite} onDetails={inspect} onConnect={connect} onNavigate={navigate}
-              onBrowse={(c, parent, nextKind, channel, category) => { browse(c); if (parent) open(parent); else if (nextKind) setKind(nextKind); if(channel) setYouTubeChannel(channel);if(category)setBrowseCategory(category); }}
-              onUnavailable={() => showToast("Crunchyroll does not currently provide a supported in-app playback integration for TesPlay.")} />
+              onBrowse={(c, parent, nextKind, category) => { browse(c); if (parent) open(parent); else if (nextKind) setKind(nextKind); if(category)setBrowseCategory(category); }} />
           </Suspense>
         )}
-        {view === "connections" && !(auth.user.canManageConnections ?? auth.user.role === "owner") && <section className="page-section"><div className="page-heading"><div><span className="eyebrow">Shared with you</span><h1>Your connections</h1><p>Your server owner manages these libraries and their settings.</p></div></div><div className="shared-connections">{connections.map(c=><button className="button ghost" key={c.id} onClick={()=>browse(c)}>{c.type==="youtube"?"YouTube":c.name}<ArrowRight size={17}/></button>)}</div>{!connections.length&&<Empty title="No libraries shared yet">Your server owner can give your account access in Accounts & access.</Empty>}</section>}
+        {view === "connections" && !(auth.user.canManageConnections ?? auth.user.role === "owner") && <section className="page-section"><div className="page-heading"><div><span className="eyebrow">Shared with you</span><h1>Your connections</h1><p>Your server owner manages these libraries and their settings.</p></div></div><div className="shared-connections">{connections.map(c=><button className="button ghost" key={c.id} onClick={()=>browse(c)}>{c.name}<ArrowRight size={17}/></button>)}</div>{!connections.length&&<Empty title="No libraries shared yet">Your server owner can give your account access in Accounts & access.</Empty>}</section>}
         {view === "connections" && (auth.user.canManageConnections ?? auth.user.role === "owner") && (
           <Connections
             connections={connections}
@@ -653,9 +601,9 @@ export default function App() {
             onSignIn={signIn}
           />
         )}
-        {["movies","series","live","catalog"].includes(view) && (
+        {["movies","series","catalog"].includes(view) && (
           <Suspense fallback={<Busy label="Loading your libraries…"/>}>
-            <LibraryBrowser hideYouTubeShorts={hideYouTubeShorts} key={`${auth.activeProfileId}:${view}:${selectedConnection?.id||"all"}`} mode={view as "movies"|"series"|"live"|"catalog"} selectedConnection={selectedConnection} initialParent={browseParent} initialKind={kind} initialCategory={browseCategory} connections={connections} library={rawLibrary} query={query} onOpen={open} onFavorite={favorite} onStar={star} onConnect={()=>navigate("connections")} onYouTube={()=>navigate("apps")} onGuide={guide}/>
+            <LibraryBrowser key={`${auth.activeProfileId}:${view}:${selectedConnection?.id||"all"}`} mode={view as "movies"|"series"|"catalog"} selectedConnection={selectedConnection} initialParent={browseParent} initialKind={kind} initialCategory={browseCategory} connections={connections} library={rawLibrary} query={query} onOpen={open} onFavorite={favorite} onStar={star} onConnect={()=>navigate("connections")}/>
           </Suspense>
         )}
         {view === "list" && (
@@ -667,14 +615,12 @@ export default function App() {
                 <p>A few things to look forward to.</p>
               </div>
               <span className="count-pill">
-                {new Set([...library.favorites,...(library.plexWatchlist||[])].map(itemKey)).size} titles
+                {library.favorites.length} titles
               </span>
             </div>
-            {library.plexNotes?.map(note=><p className="form-help" role="status" key={note}>{note}</p>)}
-            {!!library.plexWatchlist?.length&&<section className="plex-watchlist"><h2>Plex Watchlist</h2>{cards(filter(library.plexWatchlist))}</section>}
             {library.favorites.length ? (
               cards(filter(library.favorites))
-            ) : library.plexWatchlist?.length ? <p className="form-help">Use the plus on a title to save it to your TesPlay list.</p> : (
+            ) : (
               <Empty
                 title="Your next favorites live here"
                 action={
@@ -708,8 +654,6 @@ export default function App() {
                 {historyTotal} {historyTotal === 1 ? "title" : "titles"}
               </span>
             </div>
-            {library.plexNotes?.map(note=><p className="form-help" role="status" key={note}>{note}</p>)}
-            <button className="text-button" onClick={()=>void loadLibrary().catch(e=>showToast(errorMessage(e)))}><RefreshCw size={16}/>Refresh Plex history and progress</button>
             {historyTotal ? (
               <div className="catalog-grid" id="watch-history-grid">
                 {library.progress.slice(0, historyLimit).map((entry) => (
@@ -773,13 +717,7 @@ export default function App() {
             )}
           </section>
         )}
-        {view === "apps" && (
-          <Suspense fallback={<Busy label="Loading YouTube…" />}>
-            <YouTubeHub hideYouTubeShorts={hideYouTubeShorts} connections={connections} library={rawLibrary} onOpen={open} onFavorite={favorite}
-              onConnect={() => connect(connections.some(c => c.type === "youtube") ? undefined : "youtube")} initialConnectionId={selectedConnection?.type === "youtube" ? selectedConnection.id : undefined} initialChannel={youtubeChannel} onStar={star} onClearQueue={()=>void updateQueue("clear").catch(e=>showToast(errorMessage(e)))} onRemoveQueue={item=>void updateQueue("remove",item).catch(e=>showToast(errorMessage(e)))} />
-          </Suspense>
-        )}
-        {view === "settings" && <Suspense fallback={<Busy label="Loading settings…"/>}><SettingsDashboard preferencesReady={preferencesReady} onHideYouTubeShorts={updateYouTubeShorts} onReloadPreferences={reloadPreferences} auth={auth} connections={connections} preferences={preferences} preferencesBusy={preferencesBusy} profileBusy={profileBusy} onAutoplay={updateAutoplay} onRemovedCurrent={reloadAuth} onReloadConnections={refreshManagedConnections} onBrowse={browse} onManageProfiles={()=>setProfileOpen(true)} onSwitchProfile={async id=>{
+        {view === "settings" && <Suspense fallback={<Busy label="Loading settings…"/>}><SettingsDashboard preferencesReady={preferencesReady} onReloadPreferences={reloadPreferences} auth={auth} connections={connections} preferences={preferences} preferencesBusy={preferencesBusy} profileBusy={profileBusy} onAutoplay={updateAutoplay} onRemovedCurrent={reloadAuth} onReloadConnections={refreshManagedConnections} onBrowse={browse} onManageProfiles={()=>setProfileOpen(true)} onSwitchProfile={async id=>{
           setProfileBusy(true);try{await api(`/profiles/${id}/select`,{});await reloadAuth();setPlayer(null);}catch(e){showToast(errorMessage(e));}finally{setProfileBusy(false);}
         }} phone={phone} onFullscreen={openFullscreen} onRemote={()=>navigate('remote')} onPairPhone={pairPhone} onHistory={()=>navigate('history')} onSignOut={async()=>{await api('/auth/logout',{});setPlayer(null);setRoomId('');setControllerRoom('');closePlaybackAudio();await reloadAuth();setView('home');}} onToast={showToast} initialConnection={initialConnection} onInitialUsed={()=>setInitialConnection(undefined)}/></Suspense>}
         </div>
@@ -821,7 +759,7 @@ export default function App() {
         </div>
       )}
       {stremioPicker}
-      {details&&<Suspense fallback={<Busy label="Opening title details"/>}><MediaDetails key={itemKey(details)} item={details} saved={favorites.has(itemKey(details))} isPlex={connections.some(c=>c.id===details.connectionId&&c.type==='plex')} onClose={()=>setDetails(null)} onFavorite={favorite} onPlay={(item,settings)=>{open(item,settings);setDetails(null);}}/></Suspense>}
+      {details&&<Suspense fallback={<Busy label="Opening title details"/>}><MediaDetails key={itemKey(details)} item={details} saved={favorites.has(itemKey(details))} onClose={()=>setDetails(null)} onFavorite={favorite} onPlay={(item,settings)=>{open(item,settings);setDetails(null);}}/></Suspense>}
       {playerView}
       {pairOpen && (
         <PairRemote onClose={() => setPairOpen(false)} onReady={setRoomId} />
@@ -897,49 +835,6 @@ export default function App() {
               Add
             </button>
           </form>
-          <p className="form-help">
-            Plex Home profiles can be selected from the people icon next to your
-            Plex connection.
-          </p>
-        </Modal>
-      )}
-      {epgItem && (
-        <Modal title={`On ${epgItem.title}`} onClose={() => setEpgItem(null)}>
-          {epgError ? (
-            <p className="form-error">{epgError}</p>
-          ) : epg === null ? (
-            <Busy label="Loading program guide" />
-          ) : epg.length ? (
-            epg.map((p, i) => (
-              <div className="program" key={i}>
-                <span>
-                  {new Date(p.start).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}{" "}
-                  –{" "}
-                  {new Date(p.end).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                </span>
-                <h3>{p.title}</h3>
-                <p>{p.description}</p>
-              </div>
-            ))
-          ) : (
-            <p>Your provider has no program information for this channel.</p>
-          )}
-          <button
-            className="button primary"
-            onClick={() => {
-              open(epgItem);
-              setEpgItem(null);
-            }}
-          >
-            <Play size={17} fill="currentColor" />
-            Watch channel
-          </button>
         </Modal>
       )}
     </div></MediaDetailsContext.Provider>

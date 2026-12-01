@@ -46,18 +46,13 @@ export type Connection = {
   name: string;
   createdAt: string;
   configured: boolean;
-  authMode?: "apiKey" | "oauth";
-  oauthAuthorized?: boolean;
   summary?: string;
   shared?: boolean;
   access?: Grant;
-  loadedCategories?: string[] | null;
 };
 export type Grant = { connectionId: string; kinds: string[]; sections: string[] | null; categories: string[] | null };
-export type Starred = { connectionId: string; kind: "channel" | "category" | "section"; id: string; title: string };
+export type Starred = { connectionId: string; kind: "category"; id: string; title: string };
 export type Library = {
-  plexWatchlist?: MediaItem[];
-  plexNotes?: string[];
   stars?: Starred[];
   queue?: MediaItem[];
   favorites: MediaItem[];
@@ -68,15 +63,26 @@ export type Library = {
     updatedAt: string;
   }[];
 };
-export type Preferences = { autoPlayNext: boolean; hideYouTubeShorts?: boolean };
-export type PlayerPreferences = { audioLanguage: string | null; subtitleLanguage: string | null; subtitlesEnabled: boolean; qualityId: 'auto' | '1080p' | '720p' | '480p' };
+export type Preferences = { autoPlayNext: boolean };
+export type SubtitleStyle = { size: number; textColor: string; backgroundOpacity: number; outline: boolean; bold: boolean; bottomOffset: number };
+export type PlayerPreferences = {
+  audioLanguage: string | null; subtitleLanguage: string | null; subtitlesEnabled: boolean; qualityId: 'auto' | '1080p' | '720p' | '480p';
+  secondaryAudioLanguage?: string | null; secondarySubtitleLanguage?: string | null;
+  subtitleStyle?: SubtitleStyle;
+  resizeMode?: 'fit' | 'fill';
+  holdToSpeed?: boolean; holdToSpeedRate?: 1.5 | 2 | 2.5 | 3;
+  doubleTapSeek?: 5 | 10 | 15 | 30;
+  showLoadingOverlay?: boolean;
+  streamAutoPlay?: 'manual' | 'first' | 'regex'; streamAutoPlayRegex?: string;
+  nextEpisodeMode?: 'percent' | 'minutes'; nextEpisodePercent?: number; nextEpisodeMinutes?: number;
+};
 export type PlaybackSettings = { audioTrackId?: string; subtitleTrackId?: string; qualityId?: string; compatibility?: boolean; startOver?: boolean; sourceId?: string };
 export type PlaybackChoice = { id: string; label: string; language?: string; codec?: string; selected?: boolean };
 export type StreamChoice = { id: string; label: string; description?: string; addon: string; unavailable?: boolean; unavailableReason?: string };
 export type PlaybackOptions = { item?: MediaItem; audio: PlaybackChoice[]; subtitles: PlaybackChoice[]; qualities: PlaybackChoice[]; sources?: StreamChoice[]; note?: string };
 export type Playback = {
   defaults?: PlayerPreferences;
-  provider?: "plex" | "youtube" | "stremio";
+  provider?: "stremio";
   url: string;
   type: "hls" | "video" | "audio" | "external";
   streamKind?: "direct-file" | "continuous-ts" | "dual-input";

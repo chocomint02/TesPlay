@@ -15,7 +15,6 @@ const {playbackPath,resolvePlayback}=await import(selectionUrl);
 const adapterUrl=moduleUrl('../src/tesplayer-adapter.ts',{'./api':apiUrl,'./player-preferences':preferencesUrl,'./playback-selection':selectionUrl,'@canvas-stream-player/contracts':import.meta.resolve('@canvas-stream-player/contracts'),'@canvas-stream-player/player':import.meta.resolve('@canvas-stream-player/player')});
 const {createTesPlayAdapter}=await import(adapterUrl);
 const typesUrl=moduleUrl('../src/types.ts');
-const {mergePlexContinuity}=await import(moduleUrl('../src/plex-continuity.ts',{'./types':typesUrl}));
 
 test('temporary phone media resolves its authenticated descriptor instead of treating JSON as video', async t => {
   const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
@@ -47,7 +46,7 @@ test('saved defaults match language aliases and available quality while absent t
   assert.equal(preferredSubtitleTrack(options.subtitles,{...preferences,subtitlesEnabled:false}),undefined);
 });
 
-test('direct Plex playback reads saved defaults and explicit title choices take priority',async t=>{
+test('direct Stremio playback returns saved defaults and sends only explicit title choices',async t=>{
   const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
   globalThis.location={origin:'https://tesplay.test',href:'https://tesplay.test/'};
   t.after(()=>{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;});
@@ -55,14 +54,13 @@ test('direct Plex playback reads saved defaults and explicit title choices take 
   globalThis.fetch=async input=>{
     const url=new URL(String(input),'https://tesplay.test');requests.push(url);
     if(url.pathname==='/api/player/preferences')return Response.json(preferences);
-    if(url.pathname==='/api/playback/options')return Response.json({audio:[{id:'plex-audio-61',language:'eng'},{id:'plex-audio-62',language:'nld'}],subtitles:[],qualities:[]});
-    return Response.json({provider:'plex',type:'hls',url:'/api/media/stream'});
+    return Response.json({provider:'stremio',type:'hls',url:'/api/media/stream'});
   };
-  const item={id:'movie',connectionId:'server',type:'movie',source:'Plex',providerType:'plex'};
+  const item={id:'movie',connectionId:'server',type:'movie',source:'Stremio',providerType:'stremio'};
   const playback=await resolvePlayback(item,{},new AbortController().signal);
-  assert.equal(requests.at(-1).searchParams.get('audioTrackId'),'plex-audio-62');assert.equal(requests.at(-1).searchParams.get('qualityId'),'720p');assert.deepEqual(playback.defaults,preferences);
-  await resolvePlayback(item,{audioTrackId:'default',qualityId:'auto',subtitleTrackId:'off'},new AbortController().signal);
-  assert.equal(requests.at(-1).searchParams.has('audioTrackId'),false);assert.equal(requests.at(-1).searchParams.get('qualityId'),'auto');
+  assert.equal(requests.at(-1).searchParams.has('audioTrackId'),false);assert.deepEqual(playback.defaults,preferences);
+  await resolvePlayback(item,{audioTrackId:'audio-2',qualityId:'auto',subtitleTrackId:'off'},new AbortController().signal);
+  assert.equal(requests.at(-1).searchParams.get('audioTrackId'),'audio-2');assert.equal(requests.at(-1).searchParams.get('qualityId'),'auto');
 });
 
 test('HLS audio and quality selections preserve each other, subtitles are discovered, and stale requests cannot replace a session',async t=>{
@@ -86,13 +84,6 @@ test('HLS audio and quality selections preserve each other, subtitles are discov
   await assert.rejects(adapter.services.requestSelection(adapter.session.id,{audioTrackId:'hls-audio-nl-Dutch',expectedGenerationId:adapter.session.generationId},lifetime.signal),/out of date/);
   const cancelled=new AbortController();cancelled.abort();await assert.rejects(adapter.services.requestSelection(quality.id,{audioTrackId:'hls-audio-nl-Dutch',expectedGenerationId:quality.generationId},cancelled.signal));
   const stillCurrent=await adapter.services.requestSelection(quality.id,{qualityId:'quality-1',expectedGenerationId:quality.generationId},lifetime.signal);assert.equal(stillCurrent.selectedAudioTrackId,'hls-audio-en-English');
-});
-
-test('Plex continuity merges newer server watch time, preserves unsynced local checkpoints and deduplicates watchlist',()=>{
-  const item={id:'1',connectionId:'plex',source:'Plex',type:'movie',title:'Movie'},other={...item,id:'2'};
-  const local={favorites:[],progress:[{item,seconds:60,duration:120,updatedAt:'2026-10-01T00:00:00Z'},{item:other,seconds:75,duration:120,updatedAt:'2026-10-09T00:00:00Z'}]};
-  const server={progress:[{item,seconds:90,duration:120,updatedAt:'2026-10-08T00:00:00Z'},{item:other,seconds:20,duration:120,updatedAt:'2026-10-01T00:00:00Z'}],watchlist:[item,item]};
-  const result=mergePlexContinuity(local,[server]);assert.equal(result.progress.find(p=>p.item.id==='1').seconds,90);assert.equal(result.progress.find(p=>p.item.id==='2').seconds,75);assert.equal(result.plexWatchlist.length,1);
 });
 
 test('direct files discover actual audio tracks with valid pinned selectors and can switch the second track',async t=>{

@@ -4,23 +4,30 @@ import { api, tesPlayFetch } from './api';
 import SutroIcon from "./SutroIcon";
 import LiveIndicator from "./LiveIndicator";
 import { Modal } from "./components";
-import { useEffect, useRef, useState } from 'react';
-import { LoaderCircle, Radio, ChevronRight, ChevronLeft, Captions, Minus, Plus, Gauge, Languages, SkipBack, SkipForward } from 'lucide-react';
-import { createTesPlayerEngine, probeMediaCapabilities, parseSubtitles, activeCuesAt } from '@canvas-stream-player/player';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { LoaderCircle, Radio, ChevronRight, ChevronLeft, Captions, Minus, Plus, Gauge, Languages, SkipBack, SkipForward, ArrowLeft, RotateCcw, RotateCw, ListVideo, Maximize2, Minimize2, X, FastForward } from 'lucide-react';
+import { createTesPlayerEngine, probeMediaCapabilities, parseSubtitles, activeCuesAt, loadSubtitleResource } from '@canvas-stream-player/player';
 import { DEFAULT_PLAYER_POLICY } from '@canvas-stream-player/contracts';
 import type { PlayerEngine, PlayerSnapshot, PlayerCommand, PlayerSubtitleCue } from '@canvas-stream-player/contracts';
 import type { MediaItem, Playback, PlayerPreferences } from './types';
-import { defaultPlayerPreferences, preferredSubtitleTrack } from './player-preferences';
+import { nextEpisodeLeadSeconds, preferredSubtitleTrack, withPlayerDefaults } from './player-preferences';
+import { subtitleStyleVariables } from './subtitle-style';
+import './nuvio-player.css';
+import './player-settings.css';
 import { createTesPlayAdapter, TesPlaySourceError } from './tesplayer-adapter';
-import {startPlexPlaybackHeartbeat} from './plex-playback-heartbeat';
+import { clampSubtitleDelay, formatSubtitleDelay, stepSubtitleDelay, subtitleLookupPosition } from './subtitle-delay';
 
 const time = (seconds: number) => {
   const whole = Math.floor(Math.max(0, seconds));
   return whole >= 3600 ? `${Math.floor(whole / 3600)}:${String(Math.floor(whole / 60) % 60).padStart(2, '0')}:${String(whole % 60).padStart(2, '0')}` : `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
 };
 const INITIAL_MESSAGE = 'Press play to begin';
-export default function TesPlayer({ playback, item, resume, plexCompatibility, canTranscode, onCompatibilityChange, onRetry, getAudioContext, autoStart, onProgress, onEnded, onPlaying, onError, onRemoteState, previous, next, onNavigate, remoteOnly = false }: {
-  playback: Playback; item: MediaItem; resume: number; plexCompatibility: boolean; canTranscode: boolean; onCompatibilityChange:(value:boolean)=>void; onRetry:()=>void;
+export type UpNext = { item: MediaItem; countdown: number | null; onPlay: () => void; onStay: () => void };
+type Panel = 'subtitles' | 'audio' | 'speed' | 'settings' | 'episodes';
+const speeds = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+export default function TesPlayer({ playback, item, resume, onRetry, getAudioContext, autoStart, onProgress, onEnded, onPlaying, onError, onRemoteState, previous, next, onNavigate, onClose, upNext, episodes, remoteOnly = false }: {
+  playback: Playback; item: MediaItem; resume: number; onRetry:()=>void;
+  onClose?: () => void; upNext?: UpNext; episodes?: ReactNode;
   getAudioContext: () => AudioContext | undefined; autoStart: boolean;
   onRemoteState?: (state:RemotePlayback)=>void;
   remoteOnly?: boolean;
@@ -35,12 +42,18 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
   const [failed, setFailed] = useState(false);
   const retries=useRef(0), retryPending=useRef(false), retryTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined), lastPosition=useRef(resume),lastDuration=useRef(0);
   const freshRetry=useRef(onRetry);freshRetry.current=onRetry;
-  const [subtitleMenu,setSubtitleMenu]=useState(false),[audioMenu,setAudioMenu]=useState(false);
-  const subtitlePreferences=useRef<PlayerPreferences>(defaultPlayerPreferences);
+  const [panel,setPanel]=useState<Panel|null>(null);
+  const [prefs,setPrefs]=useState(()=>withPlayerDefaults(playback.defaults));
+  const subtitlePreferences=useRef<PlayerPreferences>(prefs);
+  const [holdActive,setHoldActive]=useState(false),[nextHidden,setNextHidden]=useState(false);
+  const holdTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),heldRate=useRef<number|null>(null),lastHold=useRef(0);
   useEffect(()=>()=>clearTimeout(retryTimer.current),[]);
   const [scrub, setScrub] = useState<number | null>(null);
   const [localCues, setLocalCues] = useState<PlayerSubtitleCue[]>([]);
   const [localCaptions, setLocalCaptions] = useState(false);
+  const [subtitleDelay, setSubtitleDelay] = useState(0);
+  // Full cue list for the selected track, loaded only while a delay is applied. null cues: timing cannot be shifted.
+  const [shiftedCues, setShiftedCues] = useState<{ trackId: string; cues: PlayerSubtitleCue[] | null } | null>(null);
   const surface=useRef<HTMLDivElement>(null);
   const controls=useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -53,11 +66,11 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
     observer.observe(bar);
     return () => observer.disconnect();
   }, [remoteOnly]);
-  const [fullscreen,setFullscreen]=useState(false),[immersive,setImmersive]=useState(false),[settings,setSettings]=useState(false),[pasteCaptions,setPasteCaptions]=useState(false),[captionText,setCaptionText]=useState('');
+  const [fullscreen,setFullscreen]=useState(false),[immersive,setImmersive]=useState(false),[pasteCaptions,setPasteCaptions]=useState(false),[captionText,setCaptionText]=useState('');
   const [controlsVisible,setControlsVisible]=useState(true),[seekFeedback,setSeekFeedback]=useState<{side:'left'|'right';seconds:number;key:number}|null>(null);
   const hideTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),feedbackTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),lastTap=useRef<{time:number;side:string}>({time:0,side:''}),lastTouchSeek=useRef(0);
   const reveal=()=>{setControlsVisible(true);clearTimeout(hideTimer.current);hideTimer.current=setTimeout(()=>setControlsVisible(false),2500);};
-  useEffect(()=>{const changed=()=>setFullscreen(document.fullscreenElement===surface.current);document.addEventListener('fullscreenchange',changed);return()=>{document.removeEventListener('fullscreenchange',changed);clearTimeout(hideTimer.current);clearTimeout(feedbackTimer.current);};},[]);
+  useEffect(()=>{const changed=()=>setFullscreen(document.fullscreenElement===surface.current);document.addEventListener('fullscreenchange',changed);return()=>{document.removeEventListener('fullscreenchange',changed);clearTimeout(hideTimer.current);clearTimeout(feedbackTimer.current);clearTimeout(holdTimer.current);};},[]);
   useEffect(()=>{if(snapshot?.phase==='playing')reveal();},[snapshot?.phase]);
   const toggleFullscreen=()=>{
     if(remoteOnly)return;
@@ -69,7 +82,8 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
   };
   useEffect(()=>{const remote=(e:Event)=>{if((e as CustomEvent).detail.command==='fullscreen')toggleFullscreen();};window.addEventListener('aperture:remote',remote);return()=>window.removeEventListener('aperture:remote',remote);},[immersive,remoteOnly]);
   const remoteReporter = useRef(onRemoteState); remoteReporter.current = onRemoteState;
-  useEffect(()=>{const state=remotePlayback(snapshot, remoteOnly || fullscreen || immersive, localCaptions, localCues.length > 0, remoteOnly);remoteReporter.current?.(failed?{...state,phase:"error"}:state);},[snapshot,fullscreen,immersive,remoteOnly,localCaptions,localCues.length,failed]);
+  useEffect(()=>{const state=remotePlayback(snapshot, remoteOnly || fullscreen || immersive, localCaptions, localCues.length > 0, remoteOnly, subtitleDelay);remoteReporter.current?.(failed?{...state,phase:"error"}:state);},[snapshot,fullscreen,immersive,remoteOnly,localCaptions,localCues.length,failed,subtitleDelay]);
+  useEffect(()=>{const remote=(event:Event)=>{const {command,value}=(event as CustomEvent<{command:string;value?:number}>).detail;if(command==='subtitle-delay')setSubtitleDelay(clampSubtitleDelay(value??0));};window.addEventListener('aperture:remote',remote);return()=>window.removeEventListener('aperture:remote',remote);},[]);
   useEffect(()=>{
     const remote=(event:Event)=>{
       if ((event as CustomEvent).detail.command !== 'captions') return;
@@ -86,19 +100,14 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
   const progress = useRef(onProgress), ended = useRef(onEnded), reportError = useRef(onError);
   progress.current = onProgress; ended.current = onEnded; reportError.current = onError;
   const setupQueue = useRef<Promise<void>>(Promise.resolve());
-  const options = useRef({ resume, item, plexCompatibility });
-  options.current = { resume, item, plexCompatibility };
+  const options = useRef({ resume, item });
+  options.current = { resume, item };
   const error = (reason: unknown) => {
     const typed = reason as { code?: string };
     const unavailable = reason instanceof Error && reason.message === 'Canvas playback is unavailable.';
     if (typed?.code === 'STALE_OPERATION' || (reason instanceof DOMException && reason.name === 'AbortError')) return;
     // Engine errors are already sanitized. Avoid showing raw fetch URLs or credentials.
-    const text = reason instanceof TesPlaySourceError ? reason.message : unavailable ? 'This browser does not support TesPlayer canvas playback. Use an updated browser with WebCodecs enabled.' : typed?.code ? `Playback could not continue (${typed.code}). ${playback.provider === 'plex' ? 'Try again or choose Plex compatibility for this title.' : 'Reopen this title or try another stream.'}` : 'This source could not play. Check its connection and browser codec support, then try again.';
-    if(playback.provider==='plex' && ['DEMUX_FAILED','NETWORK_TIMEOUT','RECOVERY_EXHAUSTED','DECODE_FAILED'].includes(typed?.code||'') && retries.current<2){
-      if(retryPending.current)return;retryPending.current=true;retries.current++;
-      progress.current(lastPosition.current,lastDuration.current);setBusy(true);setMessage('Reconnecting to your stream');
-      retryTimer.current=setTimeout(()=>freshRetry.current(),750);return;
-    }
+    const text = reason instanceof TesPlaySourceError ? reason.message : unavailable ? 'This browser does not support TesPlayer canvas playback. Use an updated browser with WebCodecs enabled.' : typed?.code ? `Playback could not continue (${typed.code}). Reopen this title or try another stream.` : 'This source could not play. Check its connection and browser codec support, then try again.';
     setMessage(text); setFailed(true); setBusy(false); reportError.current(text);
   };
   useEffect(() => {
@@ -110,7 +119,7 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
     let lastSavedPhase = '';
     retryPending.current=false;
     setSnapshot(null); setBusy(true); setFailed(false); setMessage('Getting your stream ready');
-    setLocalCues([]); setLocalCaptions(false);
+    setLocalCues([]); setLocalCaptions(false); setSubtitleDelay(0); setShiftedCues(null); setNextHidden(false); heldRate.current=null; setHoldActive(false);
     const save = (completed = false, stopped = false) => {
       if (!active || !didPlay || didComplete) return;
       const state = active.getSnapshot();
@@ -123,10 +132,10 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
       if (controller.signal.aborted) return;
       try {
         const [capabilities,preferences] = await Promise.all([probeMediaCapabilities(),playback.defaults || api<PlayerPreferences>('/player/preferences',undefined,undefined,controller.signal).catch(()=>subtitlePreferences.current)]);
-        subtitlePreferences.current=preferences;
+        subtitlePreferences.current=preferences;setPrefs(withPlayerDefaults(preferences));
         if (controller.signal.aborted) return;
         if (!capabilities.canvas2d || (playback.type !== 'audio' && !capabilities.webCodecs.videoDecoder)) throw new Error('Canvas playback is unavailable.');
-        const adapter = await createTesPlayAdapter(playback, options.current.item, controller.signal, options.current.plexCompatibility);
+        const adapter = await createTesPlayAdapter(playback, options.current.item, controller.signal);
         if (controller.signal.aborted || !canvas.current) return;
         const audioContext = getAudioContext();
         active = createTesPlayerEngine({ canvas: canvas.current, capabilities, services: adapter.services, audioContext, dependencies: { fetch: tesPlayFetch },
@@ -151,8 +160,8 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
           if (event.type === 'audio-unlock-required') { setMessage('Press play to enable sound'); setBusy(false); }
         });
         await active.load({ session: adapter.session, resumePositionSeconds: options.current.resume || null, autoplay: autoStart, startAtLiveEdge: adapter.session.isLive, preferredQualityId: adapter.session.selectedQualityId ?? null, preferredAudioTrackId: adapter.session.selectedAudioTrackId ?? null, preferredSubtitleTrackId: playback.settings?.subtitleTrackId && playback.settings.subtitleTrackId !== 'default' ? playback.settings.subtitleTrackId==='off'?null:adapter.session.subtitles.find(t=>t.id===playback.settings?.subtitleTrackId)?.id||null : preferredSubtitleTrack(adapter.session.subtitles,preferences)?.id || null, signedAvOffsetMs: 0 }, controller.signal);
-        startPlexPlaybackHeartbeat(playback, controller.signal, () => !!active && ['ready','playing','paused','seeking','stalled'].includes(active.getSnapshot().phase));
         if (!controller.signal.aborted) { setBusy(false); if(active.getSnapshot().phase!=='playing')setMessage(INITIAL_MESSAGE); }
+        if (!controller.signal.aborted && withPlayerDefaults(preferences).resizeMode==='fill') void active.dispatch({type:'set-aspect-mode',mode:'fill'}).catch(()=>{});
       } catch (reason) { if (!controller.signal.aborted) error(reason); }
     });
     setupQueue.current = task.catch(() => {});
@@ -188,6 +197,23 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
       setupQueue.current = task.catch(() => {}).then(async () => { await active?.destroy(); }).catch(() => {});
     };
   }, [playback]);
+  const shiftTrackId = subtitleDelay !== 0 && !localCaptions ? snapshot?.selectedSubtitleTrackId ?? null : null;
+  useEffect(() => {
+    const track = engine.current?.getSnapshot().subtitleTracks.find(candidate => candidate.id === shiftTrackId);
+    if (!track || shiftedCues?.trackId === track.id) return;
+    const controller = new AbortController();
+    const format = track.format === 'srt' ? 'srt' : 'webvtt';
+    // Load the whole file so cues can be looked up at a shifted position. Live, windowed
+    // subtitle playlists cannot be shifted and keep the engine's own timing.
+    void loadSubtitleResource(new URL(track.url, location.href).href, format, controller.signal, { credentials: 'same-origin', fetchFn: tesPlayFetch })
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setShiftedCues({ trackId: track.id, cues: result.live ? null : result.cues });
+        if (result.live) setSubtitleDelay(0);
+      })
+      .catch(() => { if (!controller.signal.aborted) { setShiftedCues({ trackId: track.id, cues: null }); setSubtitleDelay(0); } });
+    return () => controller.abort();
+  }, [shiftTrackId, shiftedCues?.trackId]);
   const dispatch = async (command: PlayerCommand) => { try { await engine.current?.dispatch(command); } catch (reason) { error(reason); } };
   const toggle = async () => {
     const player = engine.current;
@@ -210,85 +236,156 @@ export default function TesPlayer({ playback, item, resume, plexCompatibility, c
   const seek = (value: number) => { setScrub(null); if (!isLive) void dispatch({ type: 'seek', positionSeconds: Math.max(start, Math.min(end, value)) }); };
   const skip=(side:'left'|'right')=>{
     if(isLive || end<=start || failed)return;
-    const amount=side==='left'?-10:10;seek(position+amount);
-    setSeekFeedback(previous=>({side,seconds:previous?.side===side?previous.seconds+10:10,key:Date.now()}));
+    const step=prefs.doubleTapSeek,amount=side==='left'?-step:step;seek(position+amount);
+    setSeekFeedback(previous=>({side,seconds:previous?.side===side?previous.seconds+step:step,key:Date.now()}));
     clearTimeout(feedbackTimer.current);feedbackTimer.current=setTimeout(()=>setSeekFeedback(null),850);reveal();
   };
+  // Press and hold the picture to play faster until release.
+  const releaseHold=()=>{
+    clearTimeout(holdTimer.current);
+    if(heldRate.current===null)return false;
+    const rate=heldRate.current;heldRate.current=null;setHoldActive(false);lastHold.current=performance.now();
+    void dispatch({type:'set-rate',rate});
+    return true;
+  };
+  const pressPicture=()=>{
+    clearTimeout(holdTimer.current);
+    const state=engine.current?.getSnapshot();
+    if(!prefs.holdToSpeed||!state||state.isLive||state.phase!=='playing')return;
+    holdTimer.current=setTimeout(()=>{
+      const current=engine.current?.getSnapshot();if(!current||current.phase!=='playing')return;
+      heldRate.current=current.playbackRate||1;setHoldActive(true);setControlsVisible(false);
+      void dispatch({type:'set-rate',rate:prefs.holdToSpeedRate});
+    },450);
+  };
   const tap=(side:'left'|'right',pointerType:string)=>{
+    if(releaseHold())return;
     reveal();if(pointerType==='mouse')return;
     const now=performance.now();if(lastTap.current.side===side && now-lastTap.current.time<350){lastTouchSeek.current=now;skip(side);lastTap.current={time:0,side:''};}else lastTap.current={time:now,side};
   };
   const chooseSubtitle=async(trackId:string|null)=>{
-    const track=snapshot?.subtitleTracks.find(s=>s.id===trackId);setLocalCaptions(false);setSubtitleMenu(false);
+    const track=snapshot?.subtitleTracks.find(s=>s.id===trackId);setLocalCaptions(false);setSubtitleDelay(0);
     try{await engine.current?.dispatch({type:'select-subtitle-track',trackId});const value={subtitleLanguage:track?.language||subtitlePreferences.current.subtitleLanguage,subtitlesEnabled:!!trackId};subtitlePreferences.current=await api<PlayerPreferences>('/player/preferences',value,'PATCH');}catch(reason){error(reason);}
   };
-  const subtitleToggle=()=>{setSubtitleMenu(open=>!open);setAudioMenu(false);setSettings(false);};
+  const togglePanel=(next:Panel)=>{setPanel(open=>open===next?null:next);reveal();};
   const qualities=[...(snapshot?.qualities||[])].filter(q=>q.id!=='auto').sort((a,b)=>(b.height||0)-(a.height||0)||(b.bandwidth||0)-(a.bandwidth||0));
   const cycleQuality=()=>{const sequence=['auto',...qualities.map(q=>q.id)];void dispatch({type:'select-quality',qualityId:sequence[(sequence.indexOf(snapshot?.selectedQualityId||'auto')+1)%sequence.length]});};
   const audioUnlockRequired = !!snapshot && snapshot.audioTracks.length > 0 && !snapshot.audioUnlocked;
-  const showControls=controlsVisible || snapshot?.phase!=='playing' || audioUnlockRequired || busy || settings || subtitleMenu || audioMenu;
-  const captions = localCaptions ? activeCuesAt(localCues, position) : snapshot?.activeSubtitleCues || [];
-  return <div ref={surface} className={`tesplayer sutro-player ${immersive?'immersive':''} ${!remoteOnly&&showControls?'controls-visible':''}`} aria-label="TesPlayer" onPointerMove={remoteOnly?undefined:reveal} onKeyDownCapture={event=>{if(remoteOnly)return;reveal();if(event.key==='Escape' && immersive){event.preventDefault();event.stopPropagation();setImmersive(false);}}} onKeyDown={(event) => {
+  const showControls=!holdActive && (controlsVisible || snapshot?.phase!=='playing' || audioUnlockRequired || busy || !!panel);
+  const selectedSubtitle = snapshot?.subtitleTracks.find(track => track.id === snapshot.selectedSubtitleTrackId);
+  const shifted = selectedSubtitle && shiftedCues?.trackId === selectedSubtitle.id ? shiftedCues : null;
+  const lookupPosition = subtitleLookupPosition(position, subtitleDelay);
+  const captions = localCaptions ? activeCuesAt(localCues, lookupPosition)
+    : subtitleDelay === 0 || shifted?.cues === null ? snapshot?.activeSubtitleCues || []
+    : shifted?.cues ? activeCuesAt(shifted.cues, lookupPosition) : [];
+  const delayAvailable = localCaptions ? localCues.length > 0 : !!selectedSubtitle && shifted?.cues !== null;
+  const duration = snapshot?.durationSeconds || 0;
+  const lead = nextEpisodeLeadSeconds(duration, prefs);
+  const nearEnd = !isLive && duration > 0 && position > 0 && duration - position <= lead;
+  const showUpNext = !!upNext && !remoteOnly && !failed && (snapshot?.phase === 'ended' || (nearEnd && !nextHidden));
+  const artwork = item.backdrop || item.poster;
+  const loadingScreen = prefs.showLoadingOverlay && !!artwork && (!snapshot || snapshot.diagnostics.renderedFrames === 0) && !failed;
+  const episodeLine = item.type === 'episode' && item.seasonNumber !== undefined && item.episodeNumber !== undefined ? `S${item.seasonNumber} E${item.episodeNumber}` : '';
+  const rate = snapshot?.playbackRate || 1;
+  const aspect = snapshot?.aspectMode === 'fill' ? 'fill' : 'fit';
+  const panelTitle: Record<Panel, string> = { subtitles: 'Subtitles', audio: 'Audio', speed: 'Playback speed', settings: 'Settings', episodes: 'Episodes' };
+  const pictureHandlers = (side: 'left' | 'right') => ({
+    onPointerDown: () => pressPicture(),
+    onPointerUp: (e: React.PointerEvent) => tap(side, e.pointerType),
+    onPointerCancel: () => { releaseHold(); },
+    onPointerLeave: () => { releaseHold(); },
+    onContextMenu: (e: React.MouseEvent) => { if (prefs.holdToSpeed) e.preventDefault(); },
+    onDoubleClick: () => { const now = performance.now(); if (now - lastTouchSeek.current > 500 && now - lastHold.current > 500) skip(side); },
+  });
+  return <div ref={surface} className={`tesplayer sutro-player nuvio-player ${immersive?'immersive':''} ${!remoteOnly&&showControls?'controls-visible':''}`} aria-label="TesPlayer" onPointerMove={remoteOnly?undefined:reveal} onKeyDownCapture={event=>{if(remoteOnly)return;reveal();if(event.key==='Escape' && (immersive||panel)){event.preventDefault();event.stopPropagation();if(panel)setPanel(null);else setImmersive(false);}}} onKeyDown={(event) => {
     if(remoteOnly)return;
     if (!(event.target instanceof HTMLElement) || event.target.closest('input, select, button')) return;
-    if(event.key==='Escape' && immersive){event.stopPropagation();setImmersive(false);return;}
     if(event.key.toLowerCase()==='f'){event.preventDefault();toggleFullscreen();}
     if (event.code === 'Space' || event.key.toLowerCase() === 'k') { event.preventDefault(); void toggle(); }
-    if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && end > start) { event.preventDefault(); seek(position + (event.key === 'ArrowLeft' ? -10 : 10)); }
+    if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && end > start) { event.preventDefault(); seek(position + (event.key === 'ArrowLeft' ? -prefs.doubleTapSeek : prefs.doubleTapSeek)); }
     if (event.key.toLowerCase() === 'm') void dispatch({ type: 'set-muted', muted: !snapshot?.muted });
+    if (event.key.toLowerCase() === 'c') togglePanel('subtitles');
   }} tabIndex={remoteOnly?-1:0}>
     <div className="tesplayer-picture">
       <canvas ref={canvas} aria-label={`${item.title} video`} />
-      {(!snapshot || snapshot.diagnostics.renderedFrames === 0) && item.poster && <img className="tesplayer-poster" src={item.backdrop || item.poster} alt="" />}
+      {loadingScreen ? <div className="nuvio-loading-screen" aria-hidden="true"><img src={artwork} alt="" /><div className="nuvio-loading-title"><strong>{item.title}</strong>{episodeLine && <span>{episodeLine}</span>}</div></div>
+        : (!snapshot || snapshot.diagnostics.renderedFrames === 0) && item.poster && <img className="tesplayer-poster" src={artwork} alt="" />}
       {item.type === 'audio' && <div className="tesplayer-audio"><Radio size={48} /><span>{item.title}</span></div>}
-      {!remoteOnly&&<div className="tesplayer-touch-zones"><div aria-hidden="true" onPointerUp={e=>tap('left',e.pointerType)} onDoubleClick={()=>{if(performance.now()-lastTouchSeek.current>500)skip('left');}}/><div aria-hidden="true" onPointerUp={e=>tap('right',e.pointerType)} onDoubleClick={()=>{if(performance.now()-lastTouchSeek.current>500)skip('right');}}/></div>}
+      {!remoteOnly&&<div className="tesplayer-touch-zones"><div aria-hidden="true" {...pictureHandlers('left')}/><div aria-hidden="true" {...pictureHandlers('right')}/></div>}
       {seekFeedback&&<div key={seekFeedback.key} className={`seek-feedback ${seekFeedback.side}`} role="status">{seekFeedback.side==='right'?<><ChevronRight/><ChevronRight/><ChevronRight/></>:<><ChevronLeft/><ChevronLeft/><ChevronLeft/></>}<span>{seekFeedback.seconds} seconds</span></div>}
+      {holdActive&&<div className="nuvio-hold-speed" role="status"><FastForward size={16}/>{prefs.holdToSpeedRate}× speed</div>}
       {remoteOnly ? ((busy || audioUnlockRequired || failed || snapshot?.phase==='paused')&&<div className="tesplayer-overlay">
         {busy?<LoaderCircle className="spin" size={32}/>:audioUnlockRequired?<button className="button primary" onClick={()=>void toggle()}>Enable sound</button>:null}
         <span role="status">{busy?message:audioUnlockRequired?'Tap once to enable picture and sound. Then use your phone.':failed?'Choose another title on your phone.':'Paused · Use your phone to resume.'}</span>
-      </div>) : (busy || snapshot?.phase !== 'playing' || showControls) && <div className="tesplayer-overlay">
-        {busy ? <LoaderCircle className="spin" size={32} /> : failed ? <button className="button primary" onClick={() => { reportError.current('');retries.current=0;freshRetry.current(); }}>Try again</button> : audioUnlockRequired ? <button className="button primary" onClick={() => {reveal();void toggle();}}>Enable playback on this screen</button> : <button className="tesplayer-big-play" onClick={() => {reveal();void toggle();}} aria-label={snapshot?.phase === 'playing' ? 'Pause video' : snapshot?.phase === 'ended' ? 'Play again' : 'Play video'}><SutroIcon name={snapshot?.phase==='playing'?'pause':'play'}/></button>}
-        {(snapshot?.phase!=='playing' || audioUnlockRequired)&&<span role="status">{audioUnlockRequired ? 'Your phone is ready. Tap once here to start picture and sound.' : message}</span>}
-      </div>}
-      {captions.length > 0 && <div className="tesplayer-captions" aria-live="off">{captions.map((cue, index) => <span key={`${cue.id}-${index}`}>{cue.text}</span>)}</div>}
-    {!remoteOnly&&<div ref={controls} className="tesplayer-controls" onFocusCapture={reveal}>
-      <div className="tesplayer-timeline">
-        {isLive ? <LiveIndicator playing={snapshot?.phase === 'playing'} /> : <>
-          <input aria-label="Seek playback" type="range" min={start} max={Math.max(start, end)} step="0.1" value={scrub ?? Math.min(end, position)} disabled={!snapshot || end <= start || busy} onChange={(e) => setScrub(Number(e.target.value))} onPointerUp={(e) => seek(Number(e.currentTarget.value))} onKeyUp={(e) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) seek(Number(e.currentTarget.value)); }} style={{ '--progress': `${end > start ? ((scrub ?? position) - start) / (end - start) * 100 : 0}%` } as React.CSSProperties} />
-          <span>{`${time(scrub ?? position)} / ${time(snapshot?.durationSeconds || 0)}`}</span>
-        </>}
-      </div>
-      <div className="tesplayer-toolbar">
-        <div className="tesplayer-primary-controls">
-          <button className="icon-button" aria-label="Previous episode or video" title={previous?`Previous: ${previous.title}`:'No previous item'} disabled={!previous||!onNavigate} onClick={()=>{if(previous)onNavigate?.(previous);}}><SkipBack size={22}/></button>
-          <button className="icon-button tesplayer-play" aria-label={snapshot?.phase === 'playing' ? 'Pause' : 'Play'} disabled={!snapshot || busy || failed} onClick={() => void toggle()}><SutroIcon name={snapshot?.phase==='playing'?'pause':'play'}/></button>
-          <button className="icon-button" aria-label="Next episode or video" title={next?`Next: ${next.title}`:'No next item'} disabled={!next||!onNavigate} onClick={()=>{if(next)onNavigate?.(next);}}><SkipForward size={22}/></button>
-          <button className="icon-button" aria-label={snapshot?.muted ? 'Unmute' : 'Mute'} disabled={!snapshot} onClick={() => void dispatch({ type: 'set-muted', muted: !snapshot?.muted })}><SutroIcon name={snapshot?.muted?'muted':'sound'}/></button>
-          <input className="tesplayer-volume" aria-label="Volume" type="range" min="0" max="1" step="0.05" value={snapshot?.volume ?? 1} disabled={!snapshot} onChange={(e) => void dispatch({ type: 'set-volume', volume: Number(e.target.value) })} />
-        </div>
-        <div className="tesplayer-secondary-controls">
-          {canTranscode&&<button className={`player-mode-toggle ${!plexCompatibility?'enabled':''}`} role="switch" aria-checked={!plexCompatibility} aria-label="Auto playback" title={plexCompatibility?'Compatibility mode':'Automatic playback'} onClick={()=>onCompatibilityChange(!plexCompatibility)}><span className="toggle-track"><i/></span><span>{plexCompatibility?'Compatibility':'Auto'}</span></button>}
-          <button className={`icon-button ${localCaptions||snapshot?.selectedSubtitleTrackId?'active':''}`} aria-label="Choose subtitles" aria-expanded={subtitleMenu} disabled={!snapshot} onClick={subtitleToggle}><Captions size={22}/></button>
-          <button className={`icon-button ${audioMenu?'active':''}`} aria-label="Choose audio track" aria-expanded={audioMenu} disabled={!snapshot} onClick={()=>{setAudioMenu(open=>!open);setSubtitleMenu(false);setSettings(false);}}><Languages size={22}/></button>
-          <button className="icon-button" aria-label="Player settings" aria-expanded={settings} onClick={()=>{setSettings(value=>!value);setSubtitleMenu(false);setAudioMenu(false);}}><SutroIcon name="settings"/></button>
-          <button className="icon-button" aria-label={fullscreen||immersive?'Exit fullscreen':'Fullscreen video'} aria-pressed={fullscreen||immersive} onClick={toggleFullscreen}><SutroIcon name={fullscreen||immersive?'exitFullscreen':'fullscreen'}/></button>
-        </div>
-      </div>
-      <div className="tesplayer-meta"><span><i /> TESPLAYER</span><span>{snapshot?.phase === 'playing' ? 'Playing' : snapshot?.phase === 'paused' ? 'Paused' : snapshot?.phase === 'ended' ? 'Finished' : snapshot?.isLive ? 'Live stream' : 'Ready to watch'}</span></div>
-    </div>}
-      {!remoteOnly&&settings&&<div className="tesplayer-settings" role="dialog" aria-label="Player settings">
-          <div className="player-settings-heading"><strong>Settings</strong><button className="text-button" aria-label="Close player settings" onClick={()=>setSettings(false)}>Close</button></div>
-          <div className="player-setting-row"><span>Quality</span><button className="player-choice" aria-label="Cycle video quality" disabled={!qualities.length||busy} onClick={cycleQuality}><Gauge size={18}/>{snapshot?.qualities.find(q=>q.id===snapshot.selectedQualityId)?.label||'Auto'}</button></div>
-          <div className="player-setting-row"><span>Speed</span><div className="player-stepper"><button aria-label="Decrease playback speed" disabled={!snapshot||snapshot.isLive||busy||(snapshot.playbackRate||1)<=.25} onClick={()=>void dispatch({type:'set-rate',rate:Math.max(.25,(snapshot?.playbackRate||1)-.25)})}><Minus size={18}/></button><output>{snapshot?.playbackRate||1}×</output><button aria-label="Increase playback speed" disabled={!snapshot||snapshot.isLive||busy||(snapshot.playbackRate||1)>=2} onClick={()=>void dispatch({type:'set-rate',rate:Math.min(2,(snapshot?.playbackRate||1)+.25)})}><Plus size={18}/></button></div></div>
-          {(snapshot?.audioTracks.length||0)>1&&<div className="player-setting-row"><span>Audio</span><div className="player-track-choices">{snapshot?.audioTracks.map(track=><button className="player-choice" aria-pressed={snapshot.selectedAudioTrackId===track.id} key={track.id} disabled={busy} onClick={()=>void dispatch({type:'select-audio-track',trackId:track.id})}><Languages size={16}/>{track.label}</button>)}</div></div>}
-          <button className="text-button" onClick={()=>{setPasteCaptions(true);setSettings(false);}}>Paste subtitles</button>
-          <button className="text-button" disabled={!snapshot} onClick={()=>void dispatch({type:'set-rotation',degrees:(((snapshot?.rotationDegrees||0)+90)%360) as 0|90|180|270})}>Rotate picture</button>
-          <button className="text-button" disabled={!snapshot} onClick={()=>void dispatch({type:'set-aspect-mode',mode:snapshot?.aspectMode==='fill'?'fit':'fill'})}>{snapshot?.aspectMode==='fill'?'Fit picture':'Fill picture'}</button>
-
+      </div>) : (busy || failed || audioUnlockRequired || showControls) && <div className="tesplayer-overlay nuvio-center">
+        {busy ? <LoaderCircle className="spin" size={40} /> : failed ? <button className="button primary" onClick={() => { reportError.current('');retries.current=0;freshRetry.current(); }}>Try again</button> : audioUnlockRequired ? <button className="button primary" onClick={() => {reveal();void toggle();}}>Enable playback on this screen</button> : <div className="nuvio-center-row">
+          <button className="nuvio-skip" aria-label={`Back ${prefs.doubleTapSeek} seconds`} disabled={isLive||end<=start} onClick={()=>skip('left')}><RotateCcw size={30}/><span>{prefs.doubleTapSeek}</span></button>
+          <button className="tesplayer-big-play" onClick={() => {reveal();void toggle();}} aria-label={snapshot?.phase === 'playing' ? 'Pause video' : snapshot?.phase === 'ended' ? 'Play again' : 'Play video'}><SutroIcon name={snapshot?.phase==='playing'?'pause':'play'}/></button>
+          <button className="nuvio-skip" aria-label={`Forward ${prefs.doubleTapSeek} seconds`} disabled={isLive||end<=start} onClick={()=>skip('right')}><RotateCw size={30}/><span>{prefs.doubleTapSeek}</span></button>
         </div>}
-      {!remoteOnly&&audioMenu&&<div className="tesplayer-settings subtitle-choices" role="dialog" aria-label="Audio tracks"><strong>Audio</strong>{snapshot?.audioTracks.length?snapshot.audioTracks.map(track=><button className="player-choice" key={track.id} disabled={busy} aria-pressed={snapshot.selectedAudioTrackId===track.id} onClick={()=>{setAudioMenu(false);void dispatch({type:'select-audio-track',trackId:track.id});}}>{track.label||track.language||'Audio'}</button>):<p>This source supplies its default audio track only.</p>}<button className="text-button" onClick={()=>setAudioMenu(false)}>Close</button></div>}
-      {!remoteOnly&&subtitleMenu&&<div className="tesplayer-settings subtitle-choices" role="dialog" aria-label="Subtitle languages"><strong>Subtitles</strong><button className="player-choice" aria-pressed={!localCaptions&&!snapshot?.selectedSubtitleTrackId} onClick={()=>void chooseSubtitle(null)}>Off</button>{snapshot?.subtitleTracks.length?snapshot.subtitleTracks.map(track=><button className="player-choice" key={track.id} aria-pressed={snapshot.selectedSubtitleTrackId===track.id} onClick={()=>void chooseSubtitle(track.id)}>{track.label}</button>):<p>No subtitle tracks available for this title.</p>}{!!localCues.length&&<button className="player-choice" onClick={()=>{setLocalCaptions(true);setSubtitleMenu(false);}}>Your subtitles</button>}<button className="text-button" onClick={()=>{setPasteCaptions(true);setSubtitleMenu(false);}}>Paste subtitles</button><button className="text-button" onClick={()=>setSubtitleMenu(false)}>Close</button></div>}
+        {(busy || failed || audioUnlockRequired || (snapshot?.phase!=='playing' && snapshot?.phase!=='paused')) && <span role="status">{audioUnlockRequired ? 'Your phone is ready. Tap once here to start picture and sound.' : message}</span>}
+      </div>}
+      {captions.length > 0 && <div className="tesplayer-captions styled-captions" style={subtitleStyleVariables(prefs.subtitleStyle)} aria-live="off">{captions.map((cue, index) => <span key={`${cue.id}-${index}`}>{cue.text}</span>)}</div>}
+      {!remoteOnly&&<header className="nuvio-topbar">
+        {onClose&&<button className="icon-button" aria-label="Close player" onClick={onClose}><ArrowLeft size={24}/></button>}
+        <div className="nuvio-title"><strong>{item.title}</strong><small>{[episodeLine,item.source].filter(Boolean).join(' · ')}</small></div>
+        {isLive&&<LiveIndicator playing={snapshot?.phase === 'playing'} />}
+      </header>}
+      {!remoteOnly&&<div ref={controls} className="tesplayer-controls" onFocusCapture={reveal}>
+        <div className="tesplayer-timeline">
+          {isLive ? <LiveIndicator playing={snapshot?.phase === 'playing'} /> : <>
+            <span>{time(scrub ?? position)}</span>
+            <input aria-label="Seek playback" type="range" min={start} max={Math.max(start, end)} step="0.1" value={scrub ?? Math.min(end, position)} disabled={!snapshot || end <= start || busy} onChange={(e) => setScrub(Number(e.target.value))} onPointerUp={(e) => seek(Number(e.currentTarget.value))} onKeyUp={(e) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) seek(Number(e.currentTarget.value)); }} style={{ '--progress': `${end > start ? ((scrub ?? position) - start) / (end - start) * 100 : 0}%` } as React.CSSProperties} />
+            <span>{time(duration)}</span>
+          </>}
+        </div>
+        <div className="tesplayer-toolbar">
+          <div className="tesplayer-primary-controls">
+            <button className="icon-button" aria-label="Previous episode or video" title={previous?`Previous: ${previous.title}`:'No previous item'} disabled={!previous||!onNavigate} onClick={()=>{if(previous)onNavigate?.(previous);}}><SkipBack size={20}/></button>
+            <button className="icon-button tesplayer-play" aria-label={snapshot?.phase === 'playing' ? 'Pause' : 'Play'} disabled={!snapshot || busy || failed} onClick={() => void toggle()}><SutroIcon name={snapshot?.phase==='playing'?'pause':'play'}/></button>
+            <button className="icon-button" aria-label="Next episode or video" title={next?`Next: ${next.title}`:'No next item'} disabled={!next||!onNavigate} onClick={()=>{if(next)onNavigate?.(next);}}><SkipForward size={20}/></button>
+            <button className="icon-button" aria-label={snapshot?.muted ? 'Unmute' : 'Mute'} disabled={!snapshot} onClick={() => void dispatch({ type: 'set-muted', muted: !snapshot?.muted })}><SutroIcon name={snapshot?.muted?'muted':'sound'}/></button>
+            <input className="tesplayer-volume" aria-label="Volume" type="range" min="0" max="1" step="0.05" value={snapshot?.volume ?? 1} disabled={!snapshot} onChange={(e) => void dispatch({ type: 'set-volume', volume: Number(e.target.value) })} />
+          </div>
+          <div className="tesplayer-secondary-controls nuvio-actions">
+            <button className="nuvio-chip" aria-label="Playback speed" aria-expanded={panel==='speed'} disabled={!snapshot||isLive} onClick={()=>togglePanel('speed')}><Gauge size={18}/><span>{rate}×</span></button>
+            <button className={`nuvio-chip ${localCaptions||snapshot?.selectedSubtitleTrackId?'active':''}`} aria-label="Choose subtitles" aria-expanded={panel==='subtitles'} disabled={!snapshot} onClick={()=>togglePanel('subtitles')}><Captions size={18}/><span>Subtitles</span></button>
+            <button className="nuvio-chip" aria-label="Choose audio track" aria-expanded={panel==='audio'} disabled={!snapshot} onClick={()=>togglePanel('audio')}><Languages size={18}/><span>Audio</span></button>
+            <button className="nuvio-chip" aria-label={aspect==='fill'?'Fit picture':'Fill picture'} disabled={!snapshot} onClick={()=>void dispatch({type:'set-aspect-mode',mode:aspect==='fill'?'fit':'fill'})}>{aspect==='fill'?<Minimize2 size={18}/>:<Maximize2 size={18}/>}<span>{aspect==='fill'?'Fill':'Fit'}</span></button>
+            {episodes&&<button className="nuvio-chip" aria-label="Episodes" aria-expanded={panel==='episodes'} onClick={()=>togglePanel('episodes')}><ListVideo size={18}/><span>Episodes</span></button>}
+            <button className="icon-button" aria-label="Player settings" aria-expanded={panel==='settings'} onClick={()=>togglePanel('settings')}><SutroIcon name="settings"/></button>
+            <button className="icon-button" aria-label={fullscreen||immersive?'Exit fullscreen':'Fullscreen video'} aria-pressed={fullscreen||immersive} onClick={toggleFullscreen}><SutroIcon name={fullscreen||immersive?'exitFullscreen':'fullscreen'}/></button>
+          </div>
+        </div>
+      </div>}
+      {showUpNext&&upNext&&<aside className="nuvio-up-next" aria-label="Up next">
+        {(upNext.item.backdrop||upNext.item.poster)&&<img src={upNext.item.backdrop||upNext.item.poster} alt=""/>}
+        <div><small>{upNext.item.type==='episode'?'Next episode':'Up next'}</small><strong>{upNext.item.title}</strong>
+          {upNext.countdown!==null&&<span role="status">Playing in {upNext.countdown}s</span>}
+          <div className="nuvio-up-next-actions"><button className="button primary small" onClick={upNext.onPlay}><SkipForward size={16}/>Play now</button>
+            {upNext.countdown!==null?<button className="button ghost small" onClick={upNext.onStay}>Stay here</button>:snapshot?.phase!=='ended'&&<button className="icon-button" aria-label="Hide up next" onClick={()=>setNextHidden(true)}><X size={18}/></button>}</div>
+        </div>
+      </aside>}
+      {!remoteOnly&&panel&&<div className="nuvio-panel" role="dialog" aria-label={panelTitle[panel]}>
+        <div className="player-settings-heading"><strong>{panelTitle[panel]}</strong><button className="icon-button" aria-label={`Close ${panelTitle[panel].toLowerCase()}`} onClick={()=>setPanel(null)}><X size={18}/></button></div>
+        {panel==='speed'&&<div className="nuvio-panel-list">{speeds.map(value=><button className="player-choice" key={value} aria-pressed={rate===value} disabled={busy} onClick={()=>{void dispatch({type:'set-rate',rate:value});setPanel(null);}}>{value===1?'Normal':`${value}×`}</button>)}</div>}
+        {panel==='audio'&&<div className="nuvio-panel-list">{snapshot?.audioTracks.length?snapshot.audioTracks.map(track=><button className="player-choice" key={track.id} disabled={busy} aria-pressed={snapshot.selectedAudioTrackId===track.id} onClick={()=>{setPanel(null);void dispatch({type:'select-audio-track',trackId:track.id});}}>{track.label||track.language||'Audio'}</button>):<p>This source supplies its default audio track only.</p>}</div>}
+        {panel==='subtitles'&&<>
+          <div className="nuvio-panel-list"><button className="player-choice" aria-pressed={!localCaptions&&!snapshot?.selectedSubtitleTrackId} onClick={()=>void chooseSubtitle(null)}>Off</button>{snapshot?.subtitleTracks.map(track=><button className="player-choice" key={track.id} aria-pressed={!localCaptions&&snapshot.selectedSubtitleTrackId===track.id} onClick={()=>void chooseSubtitle(track.id)}>{track.label}</button>)}{!!localCues.length&&<button className="player-choice" aria-pressed={localCaptions} onClick={()=>setLocalCaptions(true)}>Your subtitles</button>}</div>
+          {!snapshot?.subtitleTracks.length&&!localCues.length&&<p>No subtitle tracks available for this title.</p>}
+          {(localCaptions||!!snapshot?.selectedSubtitleTrackId)&&<div className="subtitle-timing"><div className="player-setting-row"><span>Timing</span><div className="player-stepper"><button aria-label="Show subtitles earlier" disabled={!delayAvailable} onClick={()=>setSubtitleDelay(value=>stepSubtitleDelay(value,-1))}><Minus size={18}/></button><output aria-live="polite">{formatSubtitleDelay(subtitleDelay)}</output><button aria-label="Show subtitles later" disabled={!delayAvailable} onClick={()=>setSubtitleDelay(value=>stepSubtitleDelay(value,1))}><Plus size={18}/></button></div></div><p>{delayAvailable?subtitleDelay!==0?<>Adjusted for this title. <button className="text-button" onClick={()=>setSubtitleDelay(0)}>Reset</button></>:'If subtitles appear after the speech, choose −.':'Timing can\'t be adjusted for this live subtitle track.'}</p></div>}
+          <div className="player-setting-row"><span>Size</span><div className="player-stepper"><button aria-label="Smaller subtitles" disabled={prefs.subtitleStyle.size<=50} onClick={()=>setPrefs(value=>({...value,subtitleStyle:{...value.subtitleStyle,size:Math.max(50,value.subtitleStyle.size-10)}}))}><Minus size={18}/></button><output>{prefs.subtitleStyle.size}%</output><button aria-label="Larger subtitles" disabled={prefs.subtitleStyle.size>=200} onClick={()=>setPrefs(value=>({...value,subtitleStyle:{...value.subtitleStyle,size:Math.min(200,value.subtitleStyle.size+10)}}))}><Plus size={18}/></button></div></div>
+          <button className="text-button" onClick={()=>{setPasteCaptions(true);setPanel(null);}}>Paste subtitles</button>
+        </>}
+        {panel==='settings'&&<>
+          <div className="player-setting-row"><span>Quality</span><button className="player-choice" aria-label="Cycle video quality" disabled={!qualities.length||busy} onClick={cycleQuality}><Gauge size={18}/>{snapshot?.qualities.find(q=>q.id===snapshot.selectedQualityId)?.label||'Auto'}</button></div>
+          <button className="text-button" onClick={()=>{setPasteCaptions(true);setPanel(null);}}>Paste subtitles</button>
+          <button className="text-button" disabled={!snapshot} onClick={()=>void dispatch({type:'set-rotation',degrees:(((snapshot?.rotationDegrees||0)+90)%360) as 0|90|180|270})}>Rotate picture</button>
+          <p className="nuvio-panel-help">Change defaults, gestures and subtitle style in Settings, Player.</p>
+        </>}
+        {panel==='episodes'&&<div className="nuvio-panel-episodes">{episodes}</div>}
+      </div>}
     </div>
-    {pasteCaptions&&<Modal title="Add subtitles" onClose={()=>setPasteCaptions(false)}><p>Paste VTT or SRT subtitle text here.</p><textarea aria-label="Subtitle text" rows={8} maxLength={2*1024*1024} value={captionText} onChange={e=>setCaptionText(e.target.value)}/><button className="button primary" onClick={()=>{const cues=parseSubtitles(captionText,captionText.trimStart().startsWith('WEBVTT')?'webvtt':'srt');setLocalCues(cues);setLocalCaptions(true);setPasteCaptions(false);void dispatch({type:'select-subtitle-track',trackId:null});}}>Use subtitles</button></Modal>}
+    {pasteCaptions&&<Modal title="Add subtitles" onClose={()=>setPasteCaptions(false)}><p>Paste VTT or SRT subtitle text here.</p><textarea aria-label="Subtitle text" rows={8} maxLength={2*1024*1024} value={captionText} onChange={e=>setCaptionText(e.target.value)}/><button className="button primary" onClick={()=>{const cues=parseSubtitles(captionText,captionText.trimStart().startsWith('WEBVTT')?'webvtt':'srt');setLocalCues(cues);setLocalCaptions(true);setSubtitleDelay(0);setPasteCaptions(false);void dispatch({type:'select-subtitle-track',trackId:null});}}>Use subtitles</button></Modal>}
   </div>;
 }

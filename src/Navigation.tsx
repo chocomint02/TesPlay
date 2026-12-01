@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Bookmark, Cable, ChevronLeft, Clapperboard, History, House, Layers, Search, Settings, Smartphone, Tv, UserRound, Youtube } from 'lucide-react';
+import { Bookmark, Cable, ChevronLeft, Clapperboard, History, House, Layers, Search, Settings, Smartphone, UserRound } from 'lucide-react';
 import { Brand } from './components';
 import { useGlassNavigation } from './navigation/glass-navigation';
 import './navigation.css';
 
-type NavigationView = 'home' | 'live' | 'movies' | 'series' | 'apps' | 'list' | 'history' | 'connections' | 'settings' | 'remote';
+type NavigationView = 'home' | 'movies' | 'series' | 'list' | 'history' | 'connections' | 'settings' | 'remote';
 type Props = {
   view: string;
   phone: boolean;
@@ -20,10 +20,8 @@ type Props = {
 
 const destinations = [
   { view: 'home', label: 'Home', Icon: House },
-  { view: 'live', label: 'Live TV', Icon: Tv },
   { view: 'movies', label: 'Movies', Icon: Clapperboard },
   { view: 'series', label: 'Series', Icon: Layers },
-  { view: 'apps', label: 'YouTube', Icon: Youtube },
   { view: 'list', label: 'My List', Icon: Bookmark },
 ] as const;
 
