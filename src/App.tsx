@@ -20,7 +20,9 @@ import {
   RefreshCw,
   Clock,
   Info,
+  History as HistoryIcon,
 } from "lucide-react";
+import "./search-page.css";
 import { api, errorMessage } from "./api";
 import { Brand, Busy, Card, Empty, Modal, MediaDetailsContext } from "./components";
 import type {
@@ -50,11 +52,13 @@ const Player = lazy(() => import("./Player"));
 const Home = lazy(() => import("./Home"));
 const LibraryBrowser = lazy(() => import("./LibraryBrowser"));
 const GlobalSearch=lazy(()=>import("./GlobalSearch"));
+const SearchPage=lazy(()=>import("./SearchPage"));
 
 const SettingsDashboard = lazy(() => import("./SettingsDashboard"));
 const HISTORY_PAGE_SIZE = 20;
 type View =
   | "home"
+  | "search"
   | "movies"
   | "series"
   | "list"
@@ -70,6 +74,7 @@ function initialView(): View {
   return (
     [
       "home",
+      "search",
       "movies",
       "series",
       "list",
@@ -105,6 +110,7 @@ export default function App() {
   const [search, setSearch] = useState(""),
     [query, setQuery] = useState(""),
     [searchOpen, setSearchOpen] = useState(false),
+    [libraryKind, setLibraryKind] = useState<"all" | "movie" | "series">("all"),
     [player, setPlayer] = useState<MediaItem | null>(null),
     [playerSettings,setPlayerSettings]=useState<PlaybackSettings>({}),
     [seriesEpisodes,setSeriesEpisodes]=useState<MediaItem[]>([]),
@@ -459,6 +465,7 @@ export default function App() {
     setPlayerSettings(settings);
     setPlayer(item);
   }
+  const savedOfKind = library.favorites.filter(item => libraryKind === "all" || (libraryKind === "movie" ? item.type === "movie" : ["series", "episode"].includes(item.type)));
   const filter = (items: MediaItem[]) => {
     const visible = items;
     return query
@@ -608,20 +615,25 @@ export default function App() {
             <LibraryBrowser key={`${auth.activeProfileId}:${view}:${selectedConnection?.id||"all"}`} mode={view as "movies"|"series"|"catalog"} selectedConnection={selectedConnection} initialParent={browseParent} initialKind={kind} initialCategory={browseCategory} connections={connections} library={rawLibrary} query={query} onOpen={open} onFavorite={favorite} onStar={star} onConnect={()=>navigate("connections")}/>
           </Suspense>
         )}
+        {view === "search" && (
+          <Suspense fallback={<Busy label="Opening search…" />}>
+            <SearchPage key={auth.activeProfileId} connections={connections} library={rawLibrary} onOpen={open} onFavorite={favorite} onBrowse={navigate} />
+          </Suspense>
+        )}
         {view === "list" && (
-          <section className="page-section">
+          <section className="page-section library-tab">
             <div className="page-heading">
               <div>
-                <span className="eyebrow">Save it for later</span>
-                <h1>My list</h1>
-                <p>A few things to look forward to.</p>
+                <h1>Library</h1>
+                <p>Titles you saved{activeProfile?.name ? ` for ${activeProfile.name}` : ""}.</p>
               </div>
-              <span className="count-pill">
-                {library.favorites.length} titles
-              </span>
+              <button className="button ghost small" onClick={() => navigate("history")}><HistoryIcon size={16} />Watch history</button>
+            </div>
+            <div className="search-page-kinds" role="radiogroup" aria-label="Type">
+              {([["all", "All"], ["movie", "Movies"], ["series", "Series"]] as const).map(([id, label]) => <button type="button" role="radio" key={id} aria-checked={libraryKind === id} onClick={() => setLibraryKind(id)}>{label}</button>)}
             </div>
             {library.favorites.length ? (
-              cards(filter(library.favorites))
+              savedOfKind.length ? cards(filter(savedOfKind)) : <Empty title={`No ${libraryKind === "movie" ? "movies" : "series"} saved yet`}>Tap the plus on a title to save it here.</Empty>
             ) : (
               <Empty
                 title="Your next favorites live here"

@@ -549,7 +549,7 @@ form {
   color: var(--muted);
 }
 .favorite.saved {
-  color: #efa788;
+  color: var(--accent);
 }
 .art-fallback {
   height: 100%;
