@@ -94,3 +94,18 @@
   .continue-wide-card { flex-basis: 86vw; }
 }
 @media (prefers-reduced-motion: reduce) { .hero-art, .hero-content { animation: none; } }
+
+/* Previous / next arrows on the featured carousel; on touch screens a sideways swipe does the same. */
+.hero-arrow {
+  position: absolute; bottom: 16px; z-index: 2; display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
+  color: var(--text); background: #0000004d; border: 1px solid #ffffff26; border-radius: 50%; backdrop-filter: blur(12px);
+  cursor: pointer; opacity: .75;
+  transition: opacity 180ms var(--ease), background-color 180ms var(--ease), transform 380ms var(--spring, var(--ease));
+}
+.hero-arrow.prev { left: max(16px, calc(var(--pad) - 4px)); }
+.hero-arrow.next { right: max(16px, calc(var(--pad) - 4px)); }
+.hero:hover .hero-arrow, .hero-arrow:focus-visible { opacity: 1; }
+.hero-arrow:hover { background: #ffffff33; }
+.hero-arrow:active { transform: scale(.88); transition: transform 90ms cubic-bezier(.2, 0, 0, 1); }
+@media (max-width: 700px) { .hero-arrow { width: 40px; height: 40px; } }
+@media (prefers-reduced-motion: reduce) { .hero-arrow:active { transform: none; } }

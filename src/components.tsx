@@ -5,6 +5,7 @@ import {
   Play,
   Plus,
   Check,
+  ChevronLeft,
   ChevronRight,
   Folder,
   Film,
@@ -251,6 +252,27 @@ export function Row({
   presentation?: "continue";
 }) {
   const rail = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ start: true, end: false });
+  useEffect(() => {
+    const element = rail.current;
+    if (!element) return;
+    // Disable the arrows at either end, and hide both when the row fits on screen.
+    const measure = () => {
+      const start = element.scrollLeft <= 2, end = element.scrollLeft + element.clientWidth >= element.scrollWidth - 2;
+      setEdges(current => current.start === start && current.end === end ? current : { start, end });
+    };
+    measure();
+    element.addEventListener("scroll", measure, { passive: true });
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => { element.removeEventListener("scroll", measure); observer.disconnect(); };
+  }, [items.length]);
+  // Move by most of a screen so the last visible card stays in view as a landmark.
+  const page = (direction: 1 | -1) => {
+    const element = rail.current;
+    if (!element) return;
+    element.scrollBy({ left: direction * Math.max(200, element.clientWidth * 0.85), behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
   return (
     <section className="media-section">
       <div className="section-heading">
@@ -265,11 +287,20 @@ export function Row({
             </button>
           )}
           <button
+            className="icon-button rail-next rail-prev"
+            aria-label={`Scroll ${title} back`}
+            disabled={edges.start}
+            hidden={edges.start && edges.end}
+            onClick={() => page(-1)}
+          >
+            <ChevronLeft size={21} />
+          </button>
+          <button
             className="icon-button rail-next"
             aria-label={`Scroll ${title}`}
-            onClick={() =>
-              rail.current?.scrollBy({ left: 560, behavior: "smooth" })
-            }
+            disabled={edges.end}
+            hidden={edges.start && edges.end}
+            onClick={() => page(1)}
           >
             <ChevronRight size={21} />
           </button>
