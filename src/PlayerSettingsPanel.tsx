@@ -4,6 +4,7 @@ import { api, errorMessage } from './api';
 import type { PlayerPreferences, Preferences, SubtitleStyle } from './types';
 import { autoPlaySource, normalizeLanguage, playbackLanguages, playbackQualities, withPlayerDefaults } from './player-preferences';
 import { subtitleStyleVariables } from './subtitle-style';
+import ChoicePicker, { type Choice } from './ChoicePicker';
 import './player-settings.css';
 
 type Full = Required<PlayerPreferences>;
@@ -21,13 +22,22 @@ function Row({ title, help, children }: { title: string; help?: string; children
   return <div className="dashboard-setting"><span><strong>{title}</strong>{help && <small>{help}</small>}</span>{children}</div>;
 }
 
-function LanguageSelect({ label, value, disabled, automatic, onChange }: { label: string; value: string | null; disabled: boolean; automatic: string; onChange: (value: string | null) => void }) {
+const nativeNames: Record<string, string> = { en: 'English', nl: 'Nederlands', de: 'Deutsch', fr: 'Français', es: 'Español', it: 'Italiano', pt: 'Português', tr: 'Türkçe', pl: 'Polski', ar: 'العربية' };
+const qualityHelp: Record<string, string> = {
+  auto: 'Plays the source as it is, at its original resolution.',
+  '1080p': 'Full HD. Sharp on large screens; uses the most data.',
+  '720p': 'HD. A good balance of picture and data.',
+  '480p': 'Standard definition. Best for slow or metered connections.',
+};
+
+function LanguagePicker({ label, value, disabled, automatic, automaticHelp, onChange }: { label: string; value: string | null; disabled: boolean; automatic: string; automaticHelp: string; onChange: (value: string | null) => void }) {
   const normalized = normalizeLanguage(value);
-  return <select aria-label={label} disabled={disabled} value={normalized} onChange={e => onChange(e.target.value || null)}>
-    <option value="">{automatic}</option>
-    {playbackLanguages.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
-    {normalized && !playbackLanguages.some(([code]) => code === normalized) && <option value={normalized}>{value}</option>}
-  </select>;
+  const choices: Choice[] = [
+    { id: '', label: automatic, description: automaticHelp },
+    ...playbackLanguages.map(([code, name]) => ({ id: code, label: name, description: nativeNames[code] !== name ? nativeNames[code] : undefined })),
+    ...(normalized && !playbackLanguages.some(([code]) => code === normalized) ? [{ id: normalized, label: value || normalized }] : []),
+  ];
+  return <ChoicePicker label={label} value={normalized} choices={choices} disabled={disabled} onChange={id => onChange(id || null)} />;
 }
 
 /** Player settings for the selected profile, grouped like the player itself. */
@@ -83,8 +93,10 @@ export default function PlayerSettingsPanel({ identity, profileName, preferences
         <div className="player-setting-stack">
           <Segmented label="Show the next episode by" value={v.nextEpisodeMode} disabled={off} choices={[['percent', 'Percent'], ['minutes', 'Minutes']] as const} onChange={nextEpisodeMode => void save({ nextEpisodeMode })} />
           {v.nextEpisodeMode === 'percent'
-            ? <select aria-label="Percent watched" disabled={off} value={v.nextEpisodePercent} onChange={e => void save({ nextEpisodePercent: Number(e.target.value) })}>{[80, 85, 90, 95, 97, 99].map(n => <option key={n} value={n}>{n}%</option>)}</select>
-            : <select aria-label="Minutes before the end" disabled={off} value={v.nextEpisodeMinutes} onChange={e => void save({ nextEpisodeMinutes: Number(e.target.value) })}>{[0.5, 1, 2, 3, 5, 10].map(n => <option key={n} value={n}>{n < 1 ? '30 seconds' : `${n} min`}</option>)}</select>}
+            ? <ChoicePicker label="Percent watched" disabled={off} value={String(v.nextEpisodePercent)} onChange={id => void save({ nextEpisodePercent: Number(id) })}
+                choices={[80, 85, 90, 95, 97, 99].map(n => ({ id: String(n), label: `${n}% watched`, description: n >= 97 ? 'Right as the credits start.' : n >= 90 ? 'Around the end credits.' : 'Before the episode wraps up.' }))} />
+            : <ChoicePicker label="Minutes before the end" disabled={off} value={String(v.nextEpisodeMinutes)} onChange={id => void save({ nextEpisodeMinutes: Number(id) })}
+                choices={[0.5, 1, 2, 3, 5, 10].map(n => ({ id: String(n), label: n < 1 ? '30 seconds before the end' : `${n} minute${n === 1 ? '' : 's'} before the end`, description: n <= 1 ? 'Good for shows with short credits.' : n >= 5 ? 'Good for shows with long credits or recaps.' : undefined }))} />}
         </div>
       </Row>
       <Row title="Loading screen" help="Show the title's artwork while a stream starts.">
@@ -94,7 +106,8 @@ export default function PlayerSettingsPanel({ identity, profileName, preferences
         <Segmented label="Picture size" value={v.resizeMode} disabled={off} choices={[['fit', 'Fit'], ['fill', 'Fill']] as const} onChange={resizeMode => void save({ resizeMode })} />
       </Row>
       <Row title="Playback quality" help="Uses the nearest available quality.">
-        <select aria-label="Preferred playback quality" disabled={off} value={v.qualityId} onChange={e => void save({ qualityId: e.target.value as PlayerPreferences['qualityId'] })}>{playbackQualities.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
+        <ChoicePicker label="Preferred playback quality" disabled={off} value={v.qualityId} onChange={id => void save({ qualityId: id as PlayerPreferences['qualityId'] })}
+          choices={playbackQualities.map(([id, label]) => ({ id, label, description: qualityHelp[id] }))} />
       </Row>
     </article>
 
@@ -111,13 +124,13 @@ export default function PlayerSettingsPanel({ identity, profileName, preferences
     </article>
 
     <article className="settings-card dashboard-panel"><div className="dashboard-panel-heading"><Languages size={21} /><div><h2>Audio and subtitles</h2><p>Chosen automatically when a title offers them. The fallback is used when the first choice is missing.</p></div></div>
-      <Row title="Audio language"><LanguageSelect label="Preferred audio language" automatic="Automatic" value={v.audioLanguage} disabled={off} onChange={audioLanguage => void save({ audioLanguage })} /></Row>
-      <Row title="Fallback audio language"><LanguageSelect label="Fallback audio language" automatic="None" value={v.secondaryAudioLanguage} disabled={off} onChange={secondaryAudioLanguage => void save({ secondaryAudioLanguage })} /></Row>
+      <Row title="Audio language"><LanguagePicker label="Preferred audio language" automatic="Automatic" automaticHelp="Use the track the title marks as its default." value={v.audioLanguage} disabled={off} onChange={audioLanguage => void save({ audioLanguage })} /></Row>
+      <Row title="Fallback audio language"><LanguagePicker label="Fallback audio language" automatic="None" automaticHelp="Don't try another language." value={v.secondaryAudioLanguage} disabled={off} onChange={secondaryAudioLanguage => void save({ secondaryAudioLanguage })} /></Row>
       <Row title="Subtitles by default" help="Turn subtitles on when a title starts.">
         <Switch label="Subtitles by default" checked={v.subtitlesEnabled} disabled={off} onChange={subtitlesEnabled => void save({ subtitlesEnabled })} />
       </Row>
-      <Row title="Subtitle language"><LanguageSelect label="Preferred subtitle language" automatic="Automatic" value={v.subtitleLanguage} disabled={off} onChange={subtitleLanguage => void save({ subtitleLanguage })} /></Row>
-      <Row title="Fallback subtitle language"><LanguageSelect label="Fallback subtitle language" automatic="None" value={v.secondarySubtitleLanguage} disabled={off} onChange={secondarySubtitleLanguage => void save({ secondarySubtitleLanguage })} /></Row>
+      <Row title="Subtitle language"><LanguagePicker label="Preferred subtitle language" automatic="Automatic" automaticHelp="Use the subtitle the title marks as its default." value={v.subtitleLanguage} disabled={off} onChange={subtitleLanguage => void save({ subtitleLanguage })} /></Row>
+      <Row title="Fallback subtitle language"><LanguagePicker label="Fallback subtitle language" automatic="None" automaticHelp="Don't try another language." value={v.secondarySubtitleLanguage} disabled={off} onChange={secondarySubtitleLanguage => void save({ secondarySubtitleLanguage })} /></Row>
     </article>
 
     <article className="settings-card dashboard-panel"><div className="dashboard-panel-heading"><Captions size={21} /><div><h2>Subtitle style</h2><p>Applies to every subtitle track, including subtitles you paste.</p></div></div>
