@@ -1,0 +1,10 @@
+# Check text files out with LF everywhere, including Git for Windows with
+# core.autocrlf=true. The Docker build and the TesPlayer provenance check
+# expect the committed bytes.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.webp binary
+*.woff2 binary
+*.m4a binary
+*.mp4 binary
