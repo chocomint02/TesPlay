@@ -15,6 +15,7 @@ import {
 import { services } from "./catalog";
 import { RefreshCw } from "lucide-react";
 import type { MediaItem } from "./types";
+import { useAppearance } from "./appearance";
 export const MediaDetailsContext = createContext<{onDetails:(item:MediaItem)=>void;onPlay:(item:MediaItem)=>void}|null>(null);
 export function Brand({ compact = false }: { compact?: boolean }) {
   return (
@@ -149,9 +150,13 @@ export function Card({
   const details = useContext(MediaDetailsContext);
   const hasDetails = !!details && (["movie","series","episode","video"].includes(item.type) || item.type === "folder" && !!item.seriesId);
   const watched = item.watched || (progress !== undefined && progress >= 97);
+  const format = cardFormat(item);
+  const landscape = useAppearance().appearance.landscapePosters && format === "poster" && presentation !== "continue";
+  const wide = presentation === "continue" || landscape;
+  const art = wide ? item.backdrop || item.poster : item.poster;
   return (
     <article
-      className={`media-card format-${cardFormat(item)} ${item.type === "live" ? "live-card" : ""} ${presentation==='continue'?'continue-card':''}`}
+      className={`media-card format-${format} ${landscape ? "landscape" : ""} ${item.type === "live" ? "live-card" : ""} ${presentation==='continue'?'continue-card':''}`}
     >
       <div className="card-artwork">
       <button
@@ -160,10 +165,10 @@ export function Card({
         onClick={() => hasDetails ? details?.onDetails(item) : onOpen(item)}
         aria-label={`${hasDetails ? "Details for" : item.type === "folder" || item.type === "series" ? "Browse" : "Play"} ${item.title}`}
       >
-        {item.poster ? (
+        {art ? (
           <CardArtwork
-            key={presentation === 'continue' ? item.backdrop || item.poster : item.poster}
-            src={presentation === 'continue' ? item.backdrop || item.poster : item.poster}
+            key={art}
+            src={art}
             fallback={<span className="art-fallback"><Film size={40} /></span>}
           />
         ) : (
@@ -256,7 +261,7 @@ export function Row({
         <div className="row-actions">
           {more && (
             <button className="text-button" onClick={more}>
-              View all <ChevronRight size={16} />
+              See all <ChevronRight size={16} />
             </button>
           )}
           <button

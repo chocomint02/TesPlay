@@ -23,6 +23,12 @@ export function registerProfileRoutes(
   app.get("/api/player/preferences", (req, res) =>
     res.json(store.playerPreferences(req.user.id, getProfileId(req))),
   );
+  app.get("/api/appearance", (req, res) =>
+    res.json(store.appearance(req.user.id, getProfileId(req))),
+  );
+  app.patch("/api/appearance", (req, res) =>
+    res.json(store.saveAppearance(req.user.id, getProfileId(req), req.body)),
+  );
   app.patch("/api/player/preferences", (req, res) => {
     res.json(
       store.savePlayerPreferences(req.user.id, getProfileId(req), req.body),

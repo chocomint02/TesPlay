@@ -58,6 +58,7 @@ function createBaseSchema(db) {
     CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
     CREATE TABLE IF NOT EXISTS user_preferences (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, auto_play_next INTEGER NOT NULL DEFAULT 1 CHECK(auto_play_next IN (0,1)), hide_youtube_shorts INTEGER CHECK(hide_youtube_shorts IN (0,1)));
     CREATE TABLE IF NOT EXISTS profile_player_preferences (profile_id TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE, subtitle_language TEXT, subtitles_enabled INTEGER NOT NULL DEFAULT 0 CHECK(subtitles_enabled IN (0,1)), audio_language TEXT, quality_id TEXT NOT NULL DEFAULT 'auto' CHECK(quality_id IN ('auto','1080p','720p','480p')));
+    CREATE TABLE IF NOT EXISTS profile_appearance (profile_id TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE, settings_json TEXT NOT NULL DEFAULT '{}');
     CREATE TABLE IF NOT EXISTS connections (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, type TEXT NOT NULL, name TEXT NOT NULL, encrypted_config TEXT NOT NULL, created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS connections_user ON connections(user_id);
     CREATE TABLE IF NOT EXISTS provider_catalog_cache (connection_id TEXT NOT NULL REFERENCES connections(id) ON DELETE CASCADE, resource TEXT NOT NULL, fingerprint TEXT NOT NULL, encrypted_value TEXT NOT NULL, stored_at INTEGER NOT NULL, PRIMARY KEY(connection_id,resource));

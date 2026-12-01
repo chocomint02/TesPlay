@@ -7,11 +7,13 @@ import AuthorizedBrowsers from './AuthorizedBrowsers';
 import ChangePassword from './ChangePassword';
 import type {Auth,Connection,Preferences} from './types';
 import PlayerSettingsPanel from './PlayerSettingsPanel';
+import AppearanceSettingsPanel from './AppearanceSettingsPanel';
 import './settings-dashboard.css';
 const Accounts=lazy(()=>import('./Accounts'));
-type Section='account'|'connections'|'browsers'|'profiles'|'playback'|'accounts';
+type Section='account'|'connections'|'browsers'|'profiles'|'appearance'|'playback'|'accounts';
 const sections: {id:Section;label:string;description:string}[]=[
   {id:'account',label:'Account',description:'Your account details and screen shortcuts.'},
+  {id:'appearance',label:'Appearance',description:'Theme, poster cards, Home layout and the order of your Home rows.'},
   {id:'playback',label:'Player',description:'Playback, gestures, languages, subtitle style and source autoplay.'},
   {id:'browsers',label:'Browsers',description:'Review which browsers can access your account or control a screen.'},
   {id:'connections',label:'Connections',description:'Manage your connected services and libraries.'},
@@ -69,6 +71,7 @@ export default function SettingsDashboard({auth,connections,preferences,preferen
     <nav className="dashboard-section-nav" aria-label="Settings sections">{sections.filter(item=>item.id!=='accounts'||owner).map(({id,label})=><button type="button" key={id} aria-current={section===id?'page':undefined} onClick={()=>selectSection(id)}>{label}</button>)}</nav>
     {section==='account'&&<article className="settings-card dashboard-panel"><div className="dashboard-panel-heading"><ShieldCheck size={21}/><div><h2>Your account</h2><p>Your sign-in and screen controls.</p></div></div><div className="dashboard-account"><span className="avatar">{user.name.slice(0,1).toUpperCase()}</span><div><strong>{user.name}</strong><small>{user.username}{user.email?` · ${user.email}`:''}</small><span className="dashboard-account-role">{owner?'Server owner':canManage?'Personal account':'Household member'}</span></div></div>{phone&&<div className="dashboard-setting"><span><strong>Phone remote</strong><small>Open the controls on your phone and reconnect to an authorized screen.</small></span><button className="button ghost small" onClick={onRemote}>Open remote</button></div>}{owner&&<div className="dashboard-setting"><span><strong>Password</strong><small>Change the password you use to sign in. Other browsers will be signed out.</small></span><button className="button ghost small" onClick={()=>setChangingPassword(true)}>Change password</button></div>}<div className="dashboard-setting"><span><strong>Pair a phone with this screen</strong><small>Show a QR code on the device that will play your videos.</small></span><button className="button ghost small" onClick={onPairPhone}>Show pairing QR</button></div><div className="dashboard-setting"><span><strong>Fullscreen browser</strong><small>Open TesPlay through Theater on your Tesla screen.</small></span><button className="button ghost small" onClick={onFullscreen}>Open in fullscreen</button></div></article>}
     {changingPassword&&<ChangePassword onClose={()=>setChangingPassword(false)} onChanged={ended=>{setChangingPassword(false);onToast(ended?`Password changed. ${ended} other sign-in${ended===1?' was':'s were'} ended.`:'Password changed.');}}/>}
+    {section==='appearance'&&<AppearanceSettingsPanel connections={connections} profileName={profile?.name||'your profile'}/>}
     {section==='playback'&&playbackPanel}
     {section==='profiles'&&<article className="settings-card dashboard-panel"><div className="dashboard-panel-heading"><Users size={21}/><div><h2>Your profiles</h2><p>Separate watchlists, history and playback preferences.</p></div></div>{auth.profiles.map(p=><div className="dashboard-profile" key={p.id}><span className="avatar" style={{background:p.color}}>{p.name.slice(0,1).toUpperCase()}</span><div><strong>{p.name}</strong><small>{p.id===auth.activeProfileId?'Selected profile':'Personal list and history'}</small></div>{p.id===auth.activeProfileId?<Check size={19}/>:<button className="button ghost small" disabled={profileBusy} onClick={()=>void onSwitchProfile(p.id)}>Switch</button>}</div>)}<button className="text-button dashboard-history" onClick={onManageProfiles}>Add or remove profiles<ArrowRight size={16}/></button></article>}
     {section==='accounts'&&owner&&<Suspense fallback={<Busy label="Loading household accounts…"/>}><Accounts connections={connections} onToast={onToast}/></Suspense>}

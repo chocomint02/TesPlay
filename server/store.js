@@ -1,5 +1,6 @@
 import { initializeStoreSchema } from "./store-schema.js";
 import { installBrowserSessions } from './browser-sessions.js';
+import { readAppearance, validateAppearance } from './appearance.js';
 import { validatePlayerPreferences, defaultPlayerPreferences, extendedPlayerFields, readExtendedPlayerPreferences } from './player-preferences.js';
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
@@ -369,6 +370,15 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
       const saved=validatePlayerPreferences(value,this.playerPreferences(userId,profileId));
       writePlayerPreferences(profileId,saved);
       return this.playerPreferences(userId,profileId);
+    },
+    appearance(userId, profileId) {
+      if (!db.prepare("SELECT id FROM profiles WHERE id=? AND user_id=?").get(profileId,userId)) throw httpError(404,"That profile was not found.");
+      return readAppearance(db.prepare("SELECT settings_json FROM profile_appearance WHERE profile_id=?").get(profileId)?.settings_json);
+    },
+    saveAppearance(userId, profileId, value) {
+      const saved=validateAppearance(value,this.appearance(userId,profileId));
+      db.prepare("INSERT INTO profile_appearance (profile_id,settings_json) VALUES (?,?) ON CONFLICT(profile_id) DO UPDATE SET settings_json=excluded.settings_json").run(profileId,JSON.stringify(saved));
+      return this.appearance(userId,profileId);
     },
     deleteSession(id) {
       db.prepare("DELETE FROM sessions WHERE parent_session_id=?").run(id);

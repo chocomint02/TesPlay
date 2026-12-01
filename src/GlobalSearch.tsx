@@ -1,6 +1,6 @@
 import {useEffect,useState,useRef} from 'react';
 import {api,errorMessage} from './api';
-import {Busy,Card,Empty,ConnectorLogo} from './components';
+import {Busy,Card,Empty} from './components';
 import {itemKey} from './types';
 import type {Connection,Library,MediaItem} from './types';
 import {searchConnection} from './global-search';
@@ -24,5 +24,5 @@ export default function GlobalSearch({query,connections,library,onOpen,onFavorit
  };
  const favorites=new Set([...library.favorites,...(library.queue||[])].map(itemKey));
  const ordered=connections.flatMap(c=>groups.filter(g=>g.connection.id===c.id));
- return <section className="page-section global-results" aria-label="Global search results"><div className="page-heading"><div><span className="eyebrow">All your connections</span><h1>Results for “{query}”</h1></div></div>{ordered.map(group=><section className="search-source" key={group.id}><h2><ConnectorLogo type={group.connection.type}/>{group.title}</h2>{group.error&&<p className="form-error" role="status">{group.error}</p>}{group.items.length?<><h3>Titles</h3><div className="catalog-grid">{group.items.map(item=><Card key={itemKey(item)} item={item} onOpen={onOpen} onFavorite={onFavorite} saved={favorites.has(itemKey(item))}/>)}</div></>:!group.error&&<p className="form-help">No matching titles in this library.</p>}{(group.hasMore||group.nextPageToken)&&<button className="button ghost small" disabled={loadingMore===group.id} onClick={()=>void more(group)}>{loadingMore===group.id?'Loading…':'More results'}</button>}</section>)}{!!pending.length&&<Busy label="Searching your connections…"/>}{!connections.length&&<Empty title="No connections to search">Connect a source or ask your server owner to share one.</Empty>}</section>;
+ return <section className="page-section global-results" aria-label="Global search results"><div className="page-heading"><div><h1>Results for “{query}”</h1></div></div>{ordered.map(group=><section className="search-source" key={group.id}><h2>{group.title}</h2>{group.error&&<p className="form-error" role="status">{group.error}</p>}{group.items.length?<><div className="catalog-grid">{group.items.map(item=><Card key={itemKey(item)} item={item} onOpen={onOpen} onFavorite={onFavorite} saved={favorites.has(itemKey(item))}/>)}</div></>:!group.error&&<p className="form-help">No matching titles in this library.</p>}{(group.hasMore||group.nextPageToken)&&<button className="button ghost small" disabled={loadingMore===group.id} onClick={()=>void more(group)}>{loadingMore===group.id?'Loading…':'More results'}</button>}</section>)}{!!pending.length&&<Busy label="Searching your connections…"/>}{!connections.length&&<Empty title="No connections to search">Connect a source or ask your server owner to share one.</Empty>}</section>;
 }

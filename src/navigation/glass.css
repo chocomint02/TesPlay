@@ -1,7 +1,7 @@
 /* Shared navigation material, selection lens and interaction feedback. */
 .glass-navigation {
   --glass-foreground: #fff;
-  --glass-accent: #ffb084;
+  --glass-accent: color-mix(in srgb, var(--accent) 65%, #fff);
   --glass-border: #ffffff22;
   --glass-shadow: 0 2px 5px #00000026, 0 10px 30px #00000026;
   --glass-resting: linear-gradient(155deg, #101113d9, #030405ed);
