@@ -303,6 +303,11 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
     if (typeof url !== 'string') return undefined;
     try { return ctx.media.register(req, c, { kind: 'artwork', url: validateRemoteUrl(url).toString() }); } catch { return undefined; }
   };
+  // Stremio clients show MetaHub artwork for IMDb titles when an addon sends none; AIOMetadata catalogs
+  // using IMDb IDs for anime often leave posters out, so do the same.
+  const imdbId = meta => [meta.imdb_id, meta.id].map(v => /^(tt\d{5,12})(?::|$)/.exec(typeof v === 'string' ? v : '')?.[1]).find(Boolean);
+  const metahub = (meta, kind) => { const id = imdbId(meta); return id ? `https://images.metahub.space/${kind}/medium/${id}/img` : undefined; };
+  const artworkUrl = value => typeof value === 'string' && value.trim() ? value.trim() : undefined;
   // `type` is the addon type the title was listed under; `single` marks a non-movie title without episodes, played as one video.
   function mediaItem(req, c, meta, video, type = meta.type, single = false) {
     if (!validType(type)) type = 'movie';
@@ -311,7 +316,7 @@ export function registerStremioRoutes(app, ctx, dependencies = {}) {
     const duration = minutes ? Number(minutes[1]) * 60 : 0;
     return { id: stremioIdentity(type, meta.id, video?.id || null), connectionId: c.id, providerType: 'stremio', source: c.name,
       title: text(video?.title || meta.name), type: video ? 'episode' : single ? 'movie' : kind, contentKind: kind,
-      description: text(video?.overview || meta.description, 6000), poster: artwork(req, c, video?.thumbnail || meta.poster), backdrop: artwork(req, c, meta.background),
+      description: text(video?.overview || meta.description, 6000), poster: artwork(req, c, artworkUrl(video?.thumbnail) || artworkUrl(meta.poster) || metahub(meta, 'poster')), backdrop: artwork(req, c, artworkUrl(meta.background) || metahub(meta, 'background')),
       year: text(meta.releaseInfo, 30), publishedAt: typeof (video?.released || meta.released) === 'string' ? (video?.released || meta.released) : undefined,
       ...(duration > 0 && duration <= 604800 ? { duration } : {}),
       ...(video ? { seriesId: stremioIdentity(type, meta.id), seasonNumber: Number.isSafeInteger(video.season) && video.season >= 0 ? video.season : 0, episodeNumber: Number.isSafeInteger(video.episode) && video.episode >= 0 ? video.episode : undefined, subtitle: text(meta.name) } : {}) };
