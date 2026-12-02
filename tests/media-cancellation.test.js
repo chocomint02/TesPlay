@@ -89,3 +89,26 @@ test('leaving the player cancels the provider even while its response headers ar
   } finally {clearTimeout(timer);http.request=original;provider.closeAllConnections();viewer.closeAllConnections();await Promise.all([new Promise(resolve=>provider.close(resolve)),new Promise(resolve=>viewer.close(resolve))]);}
 });
 
+
+test('artwork labelled with a non-image type is served when its bytes are an image, and refused otherwise', async () => {
+  const {default:express}=await import('express');const {createMediaService,artworkType}=await import('../server/media.js');
+  const jpeg=Buffer.from([0xff,0xd8,0xff,0xe0,0,0x10,0x4a,0x46,0x49,0x46]);
+  const provider=http.createServer((req,res)=>{
+    if(req.url==='/binary.jpg'){res.writeHead(200,{'Content-Type':'binary/octet-stream'});res.end(jpeg);}
+    else if(req.url==='/poster.svg'){res.writeHead(200,{'Content-Type':'image/svg+xml'});res.end('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"></svg>');}
+    else {res.writeHead(200,{'Content-Type':'text/html'});res.end('<html>blocked</html>');}
+  });
+  await new Promise(resolve=>provider.listen(0,'127.0.0.1',resolve));const original=http.request;
+  http.request=(_url,options,callback)=>original(new URL(`http://127.0.0.1:${provider.address().port}${_url.pathname}`),{...options,agent:false,lookup:undefined},callback);
+  const service=createMediaService({getProfileId:()=> 'profile',getConnection:()=>null}),app=express();app.use((req,_res,next)=>{req.user={id:'viewer'};next();});app.get('/api/media/:token',service.handler);app.use((e,_req,res,_next)=>res.status(e.status||500).end());
+  const viewer=app.listen(0,'127.0.0.1');await new Promise(resolve=>viewer.once('listening',resolve));const base=`http://127.0.0.1:${viewer.address().port}`,req={user:{id:'viewer'}};
+  try{
+    const binary=await fetch(base+service.register(req,null,{url:'http://203.0.113.20/binary.jpg',kind:'artwork'}));
+    assert.equal(binary.status,200);assert.equal(binary.headers.get('content-type'),'image/jpeg');assert.deepEqual(Buffer.from(await binary.arrayBuffer()),jpeg);
+    const svg=await fetch(base+service.register(req,null,{url:'http://203.0.113.20/poster.svg',kind:'artwork'}));
+    assert.match(svg.headers.get('content-type'),/image\/svg\+xml/);assert.match(svg.headers.get('content-security-policy'),/sandbox/);assert.equal(svg.headers.get('x-tesplay-artwork'),null);
+    const html=await fetch(base+service.register(req,null,{url:'http://203.0.113.20/page',kind:'artwork'}));
+    assert.equal(html.headers.get('x-tesplay-artwork'),'unavailable');
+    assert.equal(artworkType(Buffer.from('RIFF\0\0\0\0WEBPVP8 ')),'image/webp');assert.equal(artworkType(Buffer.from('<html><svg>')),null);
+  }finally{http.request=original;provider.closeAllConnections();viewer.closeAllConnections();await Promise.all([new Promise(resolve=>provider.close(resolve)),new Promise(resolve=>viewer.close(resolve))]);}
+});

@@ -197,6 +197,20 @@ export async function requestRemote(input, options = {}, depth = 0) {
   return response;
 }
 
+const ARTWORK_TYPE = /^image\/(?:png|jpeg|jpg|webp|gif|avif)(?:;|$)/i;
+// Only the host is logged: artwork URLs from configured addons can carry API keys.
+const hostOf = (url) => { try { return new URL(url).host; } catch { return "an artwork host"; } };
+export function artworkType(bytes) {
+  const b = bytes;
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  if (b.length >= 6 && /^GIF8[79]a$/.test(b.subarray(0, 6).toString("latin1"))) return "image/gif";
+  if (b.length >= 12 && b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP") return "image/webp";
+  if (b.length >= 12 && b.subarray(4, 8).toString("latin1") === "ftyp" && /^avi[fs]$/.test(b.subarray(8, 12).toString("latin1"))) return "image/avif";
+  const head = b.subarray(0, 1024).toString("utf8").replace(/^\uFEFF/, "").trimStart();
+  if (/^(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/i.test(head)) return "image/svg+xml";
+  return null;
+}
 const CONTENT_RANGE = /^bytes (\d+)-(\d+)\/(\d+|\*)$/;
 // Consecutive reconnects allowed without receiving any new data.
 export const MEDIA_RESUME_ATTEMPTS = 4;
@@ -713,7 +727,10 @@ export function createMediaService(ctx) {
       );
       if (upstream.statusCode >= 400) {
         upstream.resume();
-        if (item.kind === "artwork") return unavailableArtwork(res);
+        if (item.kind === "artwork") {
+          console.warn(`TesPlay artwork: ${hostOf(item.url)} returned HTTP ${upstream.statusCode}.`);
+          return unavailableArtwork(res);
+        }
         return res.status(upstream.statusCode === 416 ? 416 : 502).json({
           error: `Media provider returned HTTP ${upstream.statusCode}.`,
         });
@@ -778,6 +795,20 @@ export function createMediaService(ctx) {
         return res
           .type("text/vtt")
           .send(subtitleToVtt(subtitleText(await readBytes(upstream, 2 * 1024 * 1024), item.language)));
+      // Image hosts and CDNs often label artwork as binary/octet-stream, text/plain or SVG.
+      // Identify the image from its bytes instead of showing every such poster as missing.
+      if (item.kind === "artwork" && !ARTWORK_TYPE.test(contentType)) {
+        const bytes = await readBytes(upstream, 10 * 1024 * 1024);
+        const sniffed = artworkType(bytes);
+        if (!sniffed) {
+          console.warn(`TesPlay artwork: ${hostOf(item.url)} returned ${contentType.split(";")[0] || "no content type"}, which is not an image.`);
+          return unavailableArtwork(res);
+        }
+        res.status(200).type(sniffed);
+        // An SVG opened on its own must not run scripts on TesPlay's origin.
+        if (sniffed === "image/svg+xml") res.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+        return req.method === "HEAD" ? res.end() : res.send(bytes);
+      }
       // Only media/artwork/text subtitles can be served through the authenticated proxy.
       if (
         !/^(?:video\/|audio\/|image\/(?:png|jpeg|jpg|webp|gif|avif)(?:;|$)|application\/(?:octet-stream|x-subrip|mp4)(?:;|$)|text\/(?:vtt|plain)(?:;|$))/i.test(
@@ -818,8 +849,10 @@ export function createMediaService(ctx) {
       upstream.once("error", () => res.destroy());
       upstream.pipe(res);
     } catch (error) {
-      if (item?.kind === "artwork" && error.status === 502 && !controller.signal.aborted && !res.headersSent)
+      if (item?.kind === "artwork" && error.status === 502 && !controller.signal.aborted && !res.headersSent) {
+        console.warn(`TesPlay artwork: ${hostOf(item.url)} could not be loaded (${error.message})`);
         return unavailableArtwork(res);
+      }
       next(error);
     }
   }
