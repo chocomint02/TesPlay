@@ -163,9 +163,13 @@ test('sources resolve to authenticated TesPlayer media, reject torrents, renew a
   assert.equal(direct.headers['User-Agent'],'Fixture player');assert.equal(direct.headers.Host,undefined);assert.equal(direct.headers['X-Bad'],undefined);
   const hls=await f.request('/playback'+query(c,id,{sourceId:options.data.sources[2].id}));assert.equal(hls.data.type,'hls');
   assert.equal((await f.request('/playback'+query(c,id,{sourceId:'f'.repeat(32)}))).status,400);
+  const movieRow=(await f.request(`/stremio/${c.id}/catalogs`)).data.catalogs.find(row=>row.type==='movie');
+  const poster=(await f.request('/catalog'+query(c,'',{category:movieRow.id,kind:'movie',limit:'1'}))).data.items[0].poster;
   const settings=(await f.request(`/stremio/${c.id}/settings`)).data,source=settings.addons.find(a=>a.name==='My sources');
   await f.request(`/stremio/${c.id}/addons/${source.key}`,{enabled:false},'PATCH');
   const revoked=await f.request(playback.data.url.slice(4));assert.equal(revoked.status,404);assert.match(revoked.data.error,/changed/);
+  // Saved and cached cards keep their artwork links after the addons change.
+  const keptPoster=await f.request(poster.slice(4));assert.equal(keptPoster.status,200);assert.doesNotMatch(String(keptPoster.data),/changed/);
   assert.equal((await f.request('/playback/options'+query(c,id))).data.sources.length,0);
 });
 

@@ -538,7 +538,10 @@ export function createMediaService(ctx) {
       ? ctx.getConnection(req, item.connectionId)
       : null;
     if(connection && item.access && ctx.assertAccess) ctx.assertAccess(req,connection,item.access);
-    if (item.identity !== identity(connection, ctx.getProfileId(req)))
+    // Artwork carries no addon credentials, and saved library items, Home previews and
+    // Continue Watching keep its links after the addons change, so only playback is bound
+    // to the addon set it was opened with.
+    if (item.kind !== "artwork" && item.identity !== identity(connection, ctx.getProfileId(req)))
       throw providerError(
         'Your Stremio connection changed. Open the title again.',
         404,
@@ -626,7 +629,12 @@ export function createMediaService(ctx) {
       if (!res.writableFinished) controller.abort();
     });
     try {
-      const authorized = authorizedResource(req);
+      let authorized;
+      try { authorized = authorizedResource(req); }
+      catch (error) {
+        if (req.params.token.startsWith("a_")) console.warn(`TesPlay artwork: a poster link was refused (${error.message})`);
+        throw error;
+      }
       item = authorized.item;
       const connection = authorized.connection;
       item.controllers ??= new Set();
