@@ -38,7 +38,7 @@ export function stremioProviderFixture(){
     }
     if(url.hostname==='anime.example'){
       if(url.pathname.endsWith('manifest.json'))return structuredClone(animeManifest);
-      if(url.pathname.includes('/catalog/'))return {metas:[structuredClone(animeSeries),structuredClone(animeFilm),{id:'mal:3',type:'channel',name:'Not a title'}]};
+      if(url.pathname.includes('/catalog/'))return state.animeCatalog?{metas:structuredClone(state.animeCatalog)}:{metas:[structuredClone(animeSeries),structuredClone(animeFilm),{id:'mal:3',type:'channel',name:'Not a title'}]};
       if(url.pathname.includes('/meta/')){
         if(state.animeMeta==='broken')throw new Error('Fixture metadata unavailable');
         const meta=structuredClone(url.pathname.includes('mal%3A1')?animeSeries:animeFilm);

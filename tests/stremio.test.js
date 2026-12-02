@@ -127,6 +127,17 @@ test('anime-typed catalogs show as series rows and their titles open, list episo
   assert.ok(f.state.requests.some(url=>url.includes('anime.example')&&url.includes('/stream/movie/mal%3A2.json')));
 });
 
+test('IMDb titles listed without artwork fall back to MetaHub posters, other IDs stay without',async t=>{
+  const f=await fixture(t),c=await f.connect();
+  assert.equal((await f.request('/stremio/addon',{connectionId:c.id,url:animeUrl})).status,201);
+  const anime=(await f.request(`/stremio/${c.id}/catalogs`)).data.catalogs.find(row=>row.type==='anime');
+  f.state.animeCatalog=[{id:'tt2560140',type:'series',name:'Attack on Titan'},{id:'mal:16498',type:'series',name:'Shingeki no Kyojin',imdb_id:'tt2560140'},{id:'mal:3',type:'series',name:'No artwork',poster:'  '}];
+  const [imdb,mapped,other]=(await f.request('/catalog'+query(c,'',{category:anime.id,kind:'anime'}))).data.items;
+  for(const item of [imdb,mapped]){assert.ok(item.poster.startsWith('/api/media/a_'));assert.ok(item.backdrop.startsWith('/api/media/a_'));}
+  assert.ok(!JSON.stringify(imdb).includes('metahub'));
+  assert.equal(other.poster,undefined);assert.equal(other.backdrop,undefined);
+});
+
 test('titles still open when the metadata addon answers with another ID or fails',async t=>{
   const f=await fixture(t),c=await f.connect();
   await f.request('/stremio/addon',{connectionId:c.id,url:animeUrl});
