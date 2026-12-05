@@ -132,20 +132,47 @@ export function blockText(payload: string, codec: EmbeddedSubtitleTrack['codec']
 
 type CueSink = (trackNumber: number, startSeconds: number, durationSeconds: number | null, payload: Uint8Array) => void;
 
+/** How far back a new response may start and still carry on an earlier scan. */
+const MAX_RESUME_OVERLAP = 1024 * 1024;
+
 /**
- * Incremental parser for one HTTP response body. It skips video and audio
- * blocks without copying them and hands subtitle blocks to the sink.
- * A body that starts mid-cluster resynchronises at the next cluster.
+ * Incremental parser for the file's bytes, starting at a file position. It skips
+ * video and audio blocks without copying them and hands subtitle blocks to the sink.
+ * A scan that starts mid-cluster resynchronises at the next cluster, so a later
+ * response that picks up where an earlier one stopped should continue the earlier
+ * scanner (see canContinueFrom) instead of starting a new one.
  */
 export class ClusterScanner {
   private pending = new Uint8Array(0);
-  private base = 0; // Stream position of pending[0].
-  private skipTo = 0; // Stream position up to which bytes are ignored.
+  private base: number; // File position of pending[0].
+  private skipTo: number; // File position up to which bytes are ignored.
   private state: 'sync' | 'top' | 'cluster' = 'sync';
   private clusterEnd = Infinity;
   private clusterTime = 0;
   private group: { end: number; track: number; time: number; duration: number | null; payload: Uint8Array | null } | null = null;
-  constructor(private wanted: (track: number) => boolean, private timestampScale: number, private sink: CueSink) {}
+  constructor(private wanted: (track: number) => boolean, private timestampScale: number, private sink: CueSink, startPosition = 0) {
+    this.base = startPosition;
+    this.skipTo = startPosition;
+  }
+
+  /** File position just past the last byte pushed. */
+  get position() { return this.base + this.pending.length; }
+
+  /** Whether bytes starting at this file position can carry on this scan without losing its place. */
+  canContinueFrom(start: number) {
+    const end = this.position;
+    if (start <= end) return end - start <= MAX_RESUME_OVERLAP;
+    // A gap is harmless when it falls inside a video or audio block being skipped anyway.
+    return this.pending.length === 0 && this.state !== 'sync' && start <= this.skipTo;
+  }
+
+  /** Prepares to receive bytes from this file position; returns how many leading bytes the caller must drop. */
+  continueFrom(start: number) {
+    const end = this.position;
+    if (start <= end) return end - start;
+    this.base = start;
+    return 0;
+  }
 
   push(chunk: Uint8Array) {
     let bytes = chunk, base = this.base + this.pending.length;
@@ -248,6 +275,42 @@ export class ClusterScanner {
   }
 }
 
+/**
+ * Scanners for the media responses of one file. The engine's range reader stops a
+ * request once it has read ahead far enough and later opens a new one exactly where
+ * it stopped, which is usually in the middle of a cluster. A fresh scanner would skip
+ * to the next cluster and lose every subtitle in between, so each new response
+ * carries on the scanner that stopped where it starts, when there is one.
+ */
+export class ScannerPool {
+  private entries: { scanner: ClusterScanner; owner: object }[] = [];
+  constructor(private wanted: (track: number) => boolean, private timestampScale: number, private sink: CueSink, private limit = 8) {}
+
+  /** Starts reading a response whose first byte is at this file position; returns the function that takes its chunks. */
+  open(start: number): (chunk: Uint8Array) => void {
+    const owner = {};
+    let skip = 0;
+    let entry = this.entries.find(candidate => candidate.scanner.canContinueFrom(start));
+    if (entry) {
+      skip = entry.scanner.continueFrom(start);
+      entry.owner = owner;
+      this.entries.splice(this.entries.indexOf(entry), 1);
+    } else entry = { scanner: new ClusterScanner(this.wanted, this.timestampScale, this.sink, start), owner };
+    this.entries.push(entry);
+    if (this.entries.length > this.limit) this.entries.shift();
+    const current = entry;
+    return chunk => {
+      // A newer response has carried this scan on; the older one no longer feeds it.
+      if (current.owner !== owner) return;
+      if (skip) {
+        if (chunk.length <= skip) { skip -= chunk.length; return; }
+        chunk = chunk.subarray(skip); skip = 0;
+      }
+      current.scanner.push(chunk);
+    };
+  }
+}
+
 /** Cues collected per built-in track, kept sorted and de-duplicated across re-reads. */
 export class EmbeddedCueStore {
   private cues = new Map<number, Map<string, PlayerSubtitleCue>>();
@@ -305,19 +368,20 @@ export async function createEmbeddedSubtitleReader(mediaUrl: string, fetchFn: ty
   if (!header?.tracks.length) return null;
   const store = new EmbeddedCueStore(header);
   const wanted = new Set(header.tracks.map(track => track.number));
+  const scanners = new ScannerPool(track => wanted.has(track), header.timestampScale, store.add);
   const tap: typeof fetch = async (input, init) => {
     const result = await fetchFn(input, init);
     const url = new URL(input instanceof Request ? input.url : String(input), location.href);
     if (url.pathname !== target.pathname || url.origin !== target.origin || !result.body || ![200, 206].includes(result.status)) return result;
     const start = result.status === 206 ? Number(CONTENT_RANGE.exec(result.headers.get('content-range') || '')?.[1] ?? NaN) : 0;
     if (!Number.isFinite(start)) return result;
-    const scanner = new ClusterScanner(track => wanted.has(track), header.timestampScale, store.add);
+    const push = scanners.open(start);
     let healthy = true;
     const copy = new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
         controller.enqueue(chunk);
         // Subtitles are a bonus: a parse problem must never disturb playback.
-        if (healthy) try { scanner.push(chunk); } catch { healthy = false; }
+        if (healthy) try { push(chunk); } catch { healthy = false; }
       },
     });
     return new Response(result.body.pipeThrough(copy), { status: result.status, statusText: result.statusText, headers: result.headers });

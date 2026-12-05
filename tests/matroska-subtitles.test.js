@@ -9,7 +9,7 @@ function moduleUrl(path) {
   }).outputText;
   return 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
 }
-const { parseMatroskaHeader, ClusterScanner, EmbeddedCueStore, blockText } = await import(moduleUrl('../src/matroska-subtitles.ts'));
+const { parseMatroskaHeader, ClusterScanner, ScannerPool, EmbeddedCueStore, blockText } = await import(moduleUrl('../src/matroska-subtitles.ts'));
 
 // Minimal EBML writer for building test files.
 const idBytes = id => { const out = []; let v = id; while (v) { out.unshift(v & 0xff); v = Math.floor(v / 256); } return out; };
@@ -77,6 +77,51 @@ test('a response that starts mid-file resynchronises at the next real cluster', 
   // Inside the first cluster's video (which holds a fake cluster ID): only the next cluster's cue is read.
   const late = Buffer.concat([bytes, Buffer.from([0x1f, 0x43, 0xb6, 0x75, 0x81, 0xe7, 0x81, 0x00])]);
   assert.deepEqual(scan(late, 999, 900).cuesFor(2).map(c => c.text), ['Second']);
+});
+
+// Feeds the file as separate responses, the way the engine's range reader requests it.
+function scanResponses(bytes, ranges, chunkSize = 777) {
+  const header = parseMatroskaHeader(new Uint8Array(bytes));
+  const store = new EmbeddedCueStore(header);
+  const pool = new ScannerPool(n => header.tracks.some(t => t.number === n), header.timestampScale, store.add);
+  for (const [start, end] of ranges) {
+    const push = pool.open(start);
+    for (let i = start; i < end; i += chunkSize) push(new Uint8Array(bytes.subarray(i, Math.min(end, i + chunkSize))));
+  }
+  return store;
+}
+
+test('a response that carries on where the last one stopped keeps the subtitles in between', () => {
+  const { bytes } = file();
+  const late = Buffer.concat([bytes, Buffer.from([0x1f, 0x43, 0xb6, 0x75, 0x81, 0xe7, 0x81, 0x00])]);
+  const cue = late.indexOf(Buffer.from('<i>Hello</i>'));
+  // The first request stops inside the first cluster's video, before its subtitle blocks.
+  const stop = cue - 20000;
+  for (const restart of [stop, stop - 4096, stop + 50]) {
+    const texts = scanResponses(late, [[0, stop], [restart, late.length]]).cuesFor(2).map(c => c.text);
+    assert.deepEqual(texts, ['Hello there', 'Second'], `restart at ${restart - stop}`);
+  }
+  // Stopping in the middle of a subtitle block itself loses nothing either.
+  assert.deepEqual(scanResponses(late, [[0, cue + 3], [cue + 3, late.length]]).cuesFor(2).map(c => c.text), ['Hello there', 'Second']);
+  // Skipping ahead within a video block being passed over anyway keeps the scan's place.
+  assert.deepEqual(scanResponses(late, [[0, 600], [900, late.length]]).cuesFor(2).map(c => c.text), ['Hello there', 'Second']);
+  // A request elsewhere in the file starts its own scan and resynchronises as before.
+  assert.deepEqual(scanResponses(late, [[0, 100], [900, late.length]]).cuesFor(2).map(c => c.text), ['Second']);
+});
+
+test('an older response stops feeding a scan once a newer one carries it on', () => {
+  const { bytes } = file();
+  const header = parseMatroskaHeader(new Uint8Array(bytes));
+  const seen = [];
+  const pool = new ScannerPool(n => n === 2, header.timestampScale, (track, start) => seen.push(start));
+  const cue = bytes.indexOf(Buffer.from('<i>Hello</i>'));
+  const first = pool.open(0);
+  first(new Uint8Array(bytes.subarray(0, cue - 100)));
+  const second = pool.open(cue - 100);
+  first(new Uint8Array(bytes.subarray(cue - 100))); // Ignored: the scan now belongs to the second response.
+  second(new Uint8Array(bytes.subarray(cue - 100)));
+  second(new Uint8Array([0x1f, 0x43, 0xb6, 0x75, 0x81, 0xe7, 0x81, 0x00]));
+  assert.deepEqual(seen, [10.5, 20]);
 });
 
 test('block text drops markup and ASS drawing commands', () => {
