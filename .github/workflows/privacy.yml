@@ -36,7 +36,8 @@ jobs:
               ['git', 'log', '--all', '--format=%ae%n%ce'], text=True
           ).splitlines())
           unexpected = [email for email in emails if not (
-              email.endswith('@users.noreply.github.com') or email == 'noreply@github.com'
+              email.endswith('@users.noreply.github.com')
+              or email in ('noreply@github.com', 'noreply@anthropic.com')
           )]
           if unexpected:
               raise SystemExit('Use a GitHub noreply email address for commits; personal addresses must not enter repository history.')

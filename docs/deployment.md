@@ -179,3 +179,7 @@ The application no longer opens device file pickers for subtitles or M3U imports
 Tesla-identified browsers use a smaller decoded-video queue (8 frames instead of 24) and a shorter audio/lookahead buffer to reduce memory retained while the camera or another app is visible. This preserves the media engine and audio behavior; minimizing does not navigate, reload, sign out, or destroy the player. On page/visibility restoration, an open player dialog is shown again if the browser dropped its native dialog state. The HTML shell also displays TesPlay and a reload link if startup JavaScript cannot load.
 
 The normal-browser blank-page report has not been reproduced in an actual Tesla. These changes reduce graphics memory pressure and handle native-dialog restoration; they do not establish the original cause. Vehicle firmware can terminate or replace a browser process, which a website cannot prevent. Verify minimizing and returning from the reverse camera in the actual car and record whether its address bar retains the TesPlay URL.
+
+## Automatic deployment
+
+To redeploy a VPS automatically whenever `main` changes, see [automatic deployment](auto-deploy.md).
