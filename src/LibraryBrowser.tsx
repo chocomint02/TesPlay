@@ -1,13 +1,13 @@
 import { RefreshButton } from "./components";
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, ChevronLeft, Folder, Search, Star, Info } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ChevronLeft, Folder, Search, Star } from 'lucide-react';
 import { api, errorMessage } from './api';
 import { Busy, Card, Empty, Row, MediaDetailsContext } from './components';
 import { itemKey } from './types';
 import type { Connection, Library, MediaItem, Starred } from './types';
 import {invalidateHomePreview} from './home-library';
 import { librarySources, searchShelves, unifiedShelves } from './library-browser';
-import { episodeSeasons, episodesForSeason } from './episodes';
+import EpisodeCards from './EpisodeCards';
 import type { CatalogResult, LibraryMode, LibraryShelf } from './library-browser';
 type Props = {connections:Connection[];library:Library;onOpen:(i:MediaItem)=>void;onBrowseSeries?:(i:MediaItem)=>void;onFavorite:(i:MediaItem)=>void;onStar:(s:Starred)=>void;onConnect:()=>void;query:string};
 const kinds=[['movie','Movies'],['series','TV shows']] as const;
@@ -18,8 +18,7 @@ function StarsButton({value,props}:{value:Starred;props:Props}) {const selected=
 function Grid({items,props,onOpen}:{items:MediaItem[];props:Props;onOpen?:(i:MediaItem)=>void}) {
   const details=useContext(MediaDetailsContext);
   if(items.length && items.every(i=>i.type==='episode')) {
-    const seasons=episodeSeasons(items);
-    return <div className="episode-seasons">{seasons.map(season=><section key={season}><h2>Season {season}</h2><div className="episode-grid">{episodesForSeason(items,season).map((item,index)=><div key={itemKey(item)} className="episode-tile"><button className={`episode-number ${item.watched||(progress(props.library,item)||0)>=97?'watched':''}`} title={item.title} aria-label={`Play episode ${item.episodeNumber??index+1}: ${item.title}`} onClick={()=>(onOpen||props.onOpen)(item)}><span>{item.episodeNumber??index+1}</span>{(item.watched||(progress(props.library,item)||0)>=97)&&<small aria-label="Watched">✓</small>}</button>{details&&<button className="episode-info icon-button" aria-label={`Information about ${item.title}`} onClick={()=>details.onDetails(item)}><Info size={16}/></button>}</div>)}</div></section>)}</div>;
+    return <EpisodeCards layout="grid" items={items} onSelect={onOpen||props.onOpen} progress={item=>progress(props.library,item)} onDetails={details?.onDetails}/>;
   }
   return <div className="catalog-grid source-grid">{items.map(item=><div key={itemKey(item)}><Card item={item} onOpen={onOpen||props.onOpen} onFavorite={props.onFavorite} saved={saved(props.library,item)} progress={progress(props.library,item)}/></div>)}</div>;}
 function SearchBox({query,onChange,children}:{query:string;onChange:(s:string)=>void;children?:React.ReactNode}) {return <div className="library-search"><div className="inline-search"><Search size={18}/><input aria-label="Search this library" value={query} placeholder="Search this library…" onChange={e=>onChange(e.target.value)}/></div>{children}</div>;}

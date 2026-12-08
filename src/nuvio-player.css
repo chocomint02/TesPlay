@@ -38,7 +38,8 @@
 .nuvio-panel p { margin: 0; font-size: 13px; line-height: 1.5; color: #ffffffb3; }
 .nuvio-panel .text-button { color: #fff; text-align: left; padding: 8px 0; font-size: 13px; }
 .nuvio-panel-help { padding-top: 8px; border-top: 1px solid #ffffff14; }
-.nuvio-panel-episodes .episode-selector { width: 100%; }
+.nuvio-panel-episodes { min-width: 0; }
+.nuvio-panel-episodes .episode-cards-seasons { position: sticky; top: -20px; z-index: 1; margin: 0 -20px; padding: 10px 20px; background: #141416; }
 @keyframes nuvio-panel-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
 
 .nuvio-up-next { position: absolute; right: 24px; bottom: calc(var(--player-controls-height, 120px) + 16px); z-index: 6; display: flex; gap: 12px; align-items: center; width: min(400px, calc(100% - 32px)); padding: 12px; background: #141416eb; border: 1px solid #ffffff1f; border-radius: 14px; backdrop-filter: blur(16px); animation: nuvio-panel-in .25s var(--ease); }

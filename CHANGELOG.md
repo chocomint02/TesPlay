@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Season and episode pickers use touch-sized episode cards with season chips in the player, title details, library and phone remote. The player's picker no longer opens off the top of the screen.
+
 ## 0.2.2 — 2026-11-05
 
 - Watch History opens with the 20 most recent titles and shows 20 more at a time.

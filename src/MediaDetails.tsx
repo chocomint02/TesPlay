@@ -3,7 +3,7 @@ import { Play, Plus, Check, X, Film, Volume2, Captions, Monitor } from 'lucide-r
 import { api, errorMessage } from './api';
 import { episodesPath, type EpisodeCatalog } from './episodes';
 import { Busy, Modal } from './components';
-import EpisodeSelector from './EpisodeSelector';
+import EpisodeCards from './EpisodeCards';
 import PlaybackOptionField from './PlaybackOptionField';
 import { itemKey } from './types';
 import type { MediaItem, PlaybackOptions, PlaybackSettings, PlayerPreferences } from './types';
@@ -163,7 +163,7 @@ export default function MediaDetails({ item, onClose, onPlay, onFavorite, saved 
       <section className="media-details-playback" aria-label="Playback settings">
         <div className="media-details-settings-heading"><h3>Playback settings</h3>{!loading && selected && !item.unavailable && <span>{usesDefaults ? 'Your defaults' : 'Custom'}</span>}</div>
         {series && (episodeLoading ? <Busy label="Loading seasons and episodes" /> : episodeError ? <p className="form-error" role="alert">{episodeError}</p> : episodes.length ?
-          <div className="media-details-episodes"><span>Episode</span><EpisodeSelector items={episodes} current={selected || undefined} onSelect={chooseEpisode} compact containInDialog /></div>
+          <div className="media-details-episodes"><EpisodeCards layout="rail" items={episodes} current={selected || undefined} onSelect={chooseEpisode} currentLabel="Selected" /></div>
           : <p>No episodes available.</p>)}
         {selected && !item.unavailable && <>
           {loading && <Busy label="Finding available tracks and quality" />}
