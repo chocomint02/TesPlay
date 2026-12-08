@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { api, errorMessage } from "./api";
 import { episodesPath, type EpisodeCatalog } from './episodes';
 import { Busy } from "./components";
-import SeasonRail from "./SeasonRail";
+import EpisodeCards from "./EpisodeCards";
+import "./remote-episodes.css";
 import type { MediaItem } from "./types";
 
 export default function RemoteEpisodes({ item, onSelect, disabled = false }: {
@@ -31,5 +32,5 @@ export default function RemoteEpisodes({ item, onSelect, disabled = false }: {
     <button type="button" className="text-button" onClick={() => setRetry(value => value + 1)}>Retry episode picker</button></div>;
   if (result?.key !== key) return <Busy label="Loading seasons and episodes"/>;
   if (!result.items.length) return <p className="form-help">No episodes available.</p>;
-  return <SeasonRail items={result.items} current={item.type === "episode" ? item : undefined} onSelect={onSelect} disabled={disabled}/>;
+  return <div className="remote-episode-cards"><EpisodeCards items={result.items} current={item.type === "episode" ? item : undefined} onSelect={onSelect} disabled={disabled}/></div>;
 }

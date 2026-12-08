@@ -10,7 +10,7 @@
 .dashboard-switch[aria-checked=true] .dashboard-switch-track > span { background: var(--on-accent); }
 .player-segmented button[aria-checked=true] { background: var(--accent); color: var(--on-accent); }
 .nuvio-chip.active, .nuvio-chip[aria-expanded=true], .nuvio-panel-list .player-choice[aria-pressed=true] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-.episode-number:hover, .episode-number:focus-visible, .remote-source-buttons button[aria-pressed=true] { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.remote-source-buttons button[aria-pressed=true] { background: color-mix(in srgb, var(--accent) 9%, transparent); }
 .connection-grant.selected { background: color-mix(in srgb, var(--accent) 6%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent); }
 .sidebar-link.selected { color: var(--text); background: color-mix(in srgb, var(--accent) 10%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
 .tesplayer-big-play { box-shadow: 0 0 40px color-mix(in srgb, var(--accent) 14%, transparent); border-color: transparent; }

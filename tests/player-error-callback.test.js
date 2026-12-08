@@ -45,7 +45,7 @@ async function mount() {
     },
     './playback-selection': { async resolvePlayback() { return { url: '/api/media/fixture', type: 'video' }; } },
     './TesPlayer': { default: TesPlayerStub },
-    './EpisodeSelector': { default: () => null },
+    './EpisodeCards': { default: () => null },
     './remote-state': { idleRemotePlayback: {} },
   };
   const exports = {};

@@ -1,0 +1,5 @@
+.remote-episode-cards { margin: 20px 0 0; }
+.remote-episodes-error { margin:14px 0; }
+.remote-episodes-error button { margin-top:8px; }
+.remote-series-heading { display:flex; align-items:center; gap:15px; margin:22px 0 10px; }
+.remote-series-heading h2 { font-size:22px; }

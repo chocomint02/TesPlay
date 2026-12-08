@@ -2446,13 +2446,6 @@ form {
 .continue-card .card-image { aspect-ratio:16/9; height:auto; background:var(--surface); }
 .continue-card.format-poster .card-image img { object-fit:contain; }
 .continue-card .card-info { min-height:56px; }
-.episode-seasons > section { margin:24px 0; }
-.episode-seasons h2 { font-size:17px; margin-bottom:14px; }
-.episode-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(66px,1fr)); gap:10px; max-width:1100px; }
-.episode-number { position:relative; display:grid; place-items:center; min-height:62px; background:#1e1b22; color:#ddd6df; border:1px solid #ffffff14; border-radius:12px; font-size:19px; font-variant-numeric:tabular-nums; cursor:pointer; }
-.episode-number:hover,.episode-number:focus-visible { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 8%, transparent); }
-.episode-number.watched { color:#a8c7af; }
-.episode-number small { position:absolute; right:7px; top:4px; font-size:11px; }
 .account-form .grant-list { padding:0; border:0; display:grid; gap:12px; }
 .account-form .grant-list legend { margin-bottom:14px; font-weight:600; font-size:14px; }
 .connection-grant { border:1px solid #ffffff14; border-radius:14px; padding:16px; background:#17151b; transition:background .15s,border-color .15s; }
@@ -2564,8 +2557,6 @@ form {
 .card-info .card-details { flex-shrink:0; padding:6px; }
 .card-info .favorite { flex-shrink:0; }
 .youtube-shorts-filter input { width:18px; height:18px; accent-color:var(--accent); }
-.player-episode-picker { padding:4px 24px; background:#121014; border-top:1px solid #ffffff15; }
-.player-episode-picker .episode-selector { margin:12px 0; }
 .plex-watchlist { margin-bottom:35px; }
 .plex-watchlist h2 { margin-bottom:18px; }
 .youtube-shorts-filter { display:flex; align-items:center; flex-wrap:wrap; gap:12px 20px; margin:16px 0; }
@@ -2573,15 +2564,11 @@ form {
 .youtube-shorts-filter span { color:var(--muted); font-size:12px; }
 @media (hover:none) { .card-direct-play { opacity:1; } }
 @media (max-width:680px) {
-  .player-episode-picker { padding:4px 12px; }
-  .sutro-player .tesplayer-primary-controls { gap:0; }
+    .sutro-player .tesplayer-primary-controls { gap:0; }
   .sutro-player .tesplayer-volume { width:55px; }
   .sutro-player .tesplayer-toolbar { flex-wrap:wrap; gap:4px; }
   .card-info { gap:3px; }
 }
-.episode-tile { position:relative; display:flex; flex-direction:column; align-items:stretch; gap:2px; }
-.episode-tile .episode-number { width:100%; }
-.episode-tile .episode-info { align-self:center; padding:5px; }
 
 /* A short video cannot contain a usable menu; use a sheet in the player dialog. */
 @media (max-width:680px), (max-height:550px) {

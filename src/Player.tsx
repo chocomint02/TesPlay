@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { errorMessage } from "./api";
 import type { MediaItem, Playback, PlaybackSettings } from "./types";
-import EpisodeSelector from "./EpisodeSelector";
+import EpisodeCards from "./EpisodeCards";
 import {resolvePlayback} from "./playback-selection";
 import TesPlayer from "./TesPlayer";
 import { idleRemotePlayback, type RemotePlayback } from "./remote-state";
@@ -153,7 +153,7 @@ export default function Player({
               onRetry={()=>setResolveAttempt(n=>n+1)}
               previous={previous} next={next} onNavigate={onNext}
               onClose={remoteOnly?undefined:onClose}
-              episodes={!remoteOnly&&item.type==='episode'?(episodesLoading?<p role="status">Loading seasons and episodes…</p>:episodesError?<p className="form-error" role="alert">{episodesError}</p>:episodes.length>0&&onNext?<EpisodeSelector compact items={episodes} current={item} onSelect={onNext}/>:undefined):undefined}
+              episodes={!remoteOnly&&item.type==='episode'?(episodesLoading?<p role="status">Loading seasons and episodes…</p>:episodesError?<p className="form-error" role="alert">{episodesError}</p>:episodes.length>0&&onNext?<EpisodeCards items={episodes} current={item} onSelect={onNext} revealCurrent/>:undefined):undefined}
               upNext={next&&onNext?{item:next,countdown,onPlay:()=>onNext(next),onStay:()=>setAutoplayCancelled(true)}:undefined}
               onProgress={(seconds, duration, state) => {
                 resumeRef.current=seconds;
